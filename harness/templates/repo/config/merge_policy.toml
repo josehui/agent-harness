@@ -1,0 +1,62 @@
+# Merge policy for {{project}}: who has to look at a change before it lands. Owned by the Director (you).
+# The lane comes from the actual diff, never from what the author says. The strictest matching rule wins.
+#   auto      green CI is enough
+#   agent     + APPROVE from a fresh-context reviewer
+#   director  + you, by hand
+version = 1
+
+[[rule]]
+name = "harness-guards"
+lane = "director"
+paths = [
+  ".github/**", ".harness.toml", "config/merge_policy.toml", "harness/**", "scripts/harness", "scripts/agents/**",
+  "scripts/graph.py", "scripts/merge_policy.py", "scripts/ci_status.py", "scripts/check.sh",
+  "AGENTS.md", "CLAUDE.md", "REVIEW.md", ".claude/**", "agents/prompts/**"{{gate_files}},
+]
+why = "A change must not loosen the checks that judge it"
+
+# Add the paths where a mistake cannot be undone: auth, billing, migrations, deploys, secrets.
+# [[rule]]
+# name = "irreversible"
+# lane = "director"
+# paths = ["migrations/**", "src/auth/**"]
+# why = "..."
+
+[[rule]]
+name = "tests-only"
+lane = "auto"
+paths = ["tests/**", "test/**", "*.test.*", "*.spec.*", "*_test.*"]
+why = "Adding tests cannot break users; deleting them is caught by [guards]"
+
+[[rule]]
+name = "docs-and-notes"
+lane = "auto"
+paths = ["docs/**", "*.md", "work/contracts/**", "work/reviews/**", "work/notes/**", "work/progress/**"]
+why = "Prose"
+
+[[rule]]
+name = "graph-status"
+lane = "auto"
+paths = ["work/graph.json"]
+why = "PRs without the label `plan` may not change it at all (graph check --frozen)"
+
+[default]
+lane = "agent"
+
+[size]
+ignore_for_size = ["*.lock", "package-lock.json", "pnpm-lock.yaml", "work/**", "tests/fixtures/**"]
+auto_max_lines = 150
+
+[guards]
+test_deletion_bumps_to = "director"
+test_deletion_threshold_lines = 10
+force_director_labels = ["tier:T0", "needs-human", "do-not-merge", "plan"]
+task_tier_director = ["T0"]
+task_tier_agent = ["T1"]          # at least a reviewer, whatever the diff looks like
+no_task_lane = "agent"            # a branch that belongs to no task is never lane auto
+
+[overrides]
+skip_review_label = "fast-lane"   # only you apply it; it never lifts a director-lane PR
+
+[review]
+max_rounds = 3

@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Resolve a PR's merge conflict with main so it doesn't sit forever (merge loop runs it).
+#   1. Mechanical: in a scratch worktree, `git rebase origin/main`. If git resolves every hunk and
+#      the quick check passes, force-push (with lease). New head → CI + review run again as usual.
+#   2. Otherwise: start ONE conflict-fixer agent for that PR head (resolve by intent, keep both
+#      sides' changes, check green, push). A marker comment per head makes this happen once.
+# Never touches main, never merges, never resolves work/graph.json by hand. Graph state lives on main, so
+# the result is main's graph plus the tasks / milestones the branch ADDS (new ids). Resetting to main's copy
+# would drop the tasks a plan PR adds.
+# Usage: rebase.sh <PR> [--dry-run]
+source "$(dirname "$0")/_common.sh"
+cd "$REPO_ROOT"
+PR="${1:?PR number required}"; DRY=0; [[ "${2:-}" == "--dry-run" ]] && DRY=1
+
+info=$(gh pr view "$PR" --json headRefName,headRefOid,mergeable,isCrossRepository,comments) || exit 0
+[[ "$(jq -r .mergeable <<<"$info")" == CONFLICTING ]] || { log "rebase: PR #$PR not conflicting"; exit 0; }
+[[ "$(jq -r .isCrossRepository <<<"$info")" == false ]] || { log "rebase: PR #$PR is from a fork, skipping"; exit 0; }
+branch=$(jq -r .headRefName <<<"$info"); head=$(jq -r .headRefOid <<<"$info")
+marker="<!-- $PROJECT:conflict-fixer $head -->"
+if jq -e --arg m "$marker" '[.comments[].body | select(contains($m))] | length > 0' <<<"$info" >/dev/null; then
+  log "rebase: PR #$PR conflict fixer already started for ${head:0:7}"; exit 0
+fi
+
+git fetch -q origin main "$branch" || exit 0
+wt=$(mktemp -d "${TMPDIR:-/tmp}/rebase-pr$PR-XXXX"); trap 'git worktree remove --force "$wt" >/dev/null 2>&1; rm -rf "$wt"' EXIT
+git worktree add -q --detach "$wt" "origin/$branch" || exit 0
+ok=0
+if (
+  cd "$wt"
+  export GIT_EDITOR=true
+  git rebase -q origin/main >/dev/null 2>&1 && exit 0
+  # Graph state lives on main; a branch never owns it. Take main's (stage 2) plus what this commit adds
+  # (in stage 3, in neither the base nor main), and continue, if that's the only conflict.
+  while git diff --name-only --diff-filter=U | grep -qx "work/graph.json" && \
+        [[ "$(git diff --name-only --diff-filter=U | wc -l)" -eq 1 ]]; do
+    python3 - <<'PY' || break
+import glob, json, subprocess
+
+def show(stage: int, required: bool = False) -> dict:
+    r = subprocess.run(["git", "show", f":{stage}:work/graph.json"], capture_output=True, text=True, check=required)
+    return json.loads(r.stdout) if r.returncode == 0 else {}
+
+base, main, branch = show(1), show(2, required=True), show(3)
+ids = lambda g: {t["id"] for t in g.get("tasks", []) if isinstance(t, dict)}  # noqa: E731
+# tasks this branch moved to work/archive/graph-*.json leave main's graph and stay known (never re-added).
+archived = {t["id"] for f in glob.glob("work/archive/graph-*.json") for t in json.load(open(f)).get("tasks", [])}
+main["tasks"] = [t for t in main.get("tasks", []) if not (isinstance(t, dict) and t.get("id") in archived)]
+known = ids(base) | ids(main) | archived
+main["tasks"] += [t for t in branch.get("tasks", []) if isinstance(t, dict) and t["id"] not in known]
+ms, new = main.setdefault("milestones", []), branch.get("milestones", [])
+for i, m in enumerate(new):  # a new milestone keeps its place after its predecessor
+    if m not in ms:
+        ms.insert(ms.index(new[i - 1]) + 1 if i and new[i - 1] in ms else len(ms), m)
+open("work/graph.json", "w").write(json.dumps(main, indent=2) + "\n")
+PY
+    git add work/graph.json && { git rebase --continue >/dev/null 2>&1 && exit 0 || true; }
+  done
+  git rebase --abort >/dev/null 2>&1; exit 1
+); then
+  # Quick gate before pushing: the project's own check (CI runs the full suite on the new head).
+  # A gate that queues for a per-host test turn waits a minute at most here (HARNESS_TEST_LOCK_WAIT) and prints
+  # `check NOT FINISHED` when the turn never came: this PR again on the next pass, no fixer.
+  if out=$(cd "$wt" && { [[ ! -x scripts/init.sh ]] || ./scripts/init.sh; } 2>&1 && HARNESS_TEST_LOCK_WAIT=60 bash -c "$CHECK_CMD" 2>&1); then ok=1
+  elif grep -q '^check NOT FINISHED' <<<"$out"; then
+    log "rebase: PR #$PR rebased cleanly, tests not run (another run has the turn); next pass"; exit 0
+  else log "rebase: PR #$PR rebased cleanly but '$CHECK_CMD' fails → fixer"; fi
+fi
+
+if (( ok )); then
+  if (( DRY )); then log "rebase: PR #$PR would push mechanical rebase"; exit 0; fi
+  git -C "$wt" push -q --force-with-lease="$branch:$head" origin "HEAD:$branch" \
+    && log "rebase: PR #$PR rebased onto main and pushed"
+  exit 0
+fi
+
+(( DRY )) && { log "rebase: PR #$PR would start a conflict fixer"; exit 0; }
+WT=$(workspace_title fixer "pr$PR" "conflict")
+on=$(pick_host fixer "$(task_of_branch "$branch")") || { log "rebase: PR #$PR no host for a conflict fixer ($on)"; exit 0; }
+paseo_launch "$WT" --on "$on" --title "$PROJECT: pr$PR fixer PR #$PR conflict" --provider "$FIXER_PROVIDER" --mode build \
+  --cwd "$PASEO_PROJECT_ROOT" --new-workspace worktree --worktree-mode checkout-pr --pr-number "$PR" \
+  --label role=fixer --label "pr=$PR" --env "AGENT_ID=conflict-pr$PR" \
+  "You are conflict-pr$PR (role: fixer). PR #$PR (branch $branch) conflicts with main. git fetch; git rebase origin/main.
+Resolve every conflict by intent: keep both sides' changes unless they truly contradict (then main wins and say so in the PR).
+For work/graph.json take main's version, then re-add only the tasks / milestones this branch adds (new ids): never change main's statuses or protected fields. Tasks the branch moved to work/archive/graph-*.json stay out of graph.json.
+Fix anything main renamed or moved that this branch uses. Then run \`$CHECK_CI_CMD\` until green, push with
+--force-with-lease, and comment 'rebased: <summary of what you resolved>' on the PR. Do not merge. Follow $(prompt_ref builder) quality rules." >/dev/null \
+  && gh pr comment "$PR" --body "Merge conflict with main: started a conflict fixer. $marker" >/dev/null \
+  && log "rebase: PR #$PR conflict fixer started"

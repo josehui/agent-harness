@@ -1,0 +1,44 @@
+[project]
+name = "demo"
+task_id_regex = "^t/([A-Z][A-Z0-9]*-[0-9A-Za-z]+)"
+paseo_root = "~/src/demo"
+timezone = "Europe/Paris"
+graph_file = "work/graph.json"
+
+[check]
+workflow = "ci.yml"
+cmd = "make check"
+ci_cmd = "CI=true make check"
+
+[demo]
+cmd = "make demo M=M0"
+
+[agents]
+builder_provider = "opencode/router/default"
+reviewer_provider = "opencode/router/model-b"
+planner_provider = "opencode/router/default"
+builder_thinking = "medium"
+reviewer_thinking = "medium"
+planner_thinking = "medium"
+max_builders = 2
+max_reviewers = 1
+auto_dispatch_tiers = ["T1", "T2", "T3"]
+night_tiers = ["T2", "T3"]
+max_open_director_prs = 3
+max_open_prs = 5
+inbox = true
+director_host = "host-b"
+
+[prompts]
+dir = "agents/prompts"
+
+[loop]
+interval_minutes = 5
+
+[dashboard]
+bind = "127.0.0.1"
+port = 8780
+poll_seconds = 20
+
+[policy]
+file = "config/merge_policy.toml"

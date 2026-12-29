@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# This repo's pinned harness. -I -S and append: standard library first, then this repo, and nothing from the current
+# directory or installed packages. In CI the base branch's copy runs inside the PR checkout and must not load PR code.
+set -euo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec python3 -I -S -c 'import sys; sys.path.append(sys.argv.pop(1)); from harness.__main__ import main; sys.exit(main())' \
+  "$REPO_ROOT" "$@"

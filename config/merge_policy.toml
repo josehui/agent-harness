@@ -1,0 +1,83 @@
+# Merge policy for agent-harness: who has to look at a change before it lands. Owned by the Director (you).
+# The lane comes from the actual diff, never from what the author says. The strictest matching rule wins.
+#   auto      green CI is enough
+#   agent     + APPROVE from a fresh-context reviewer
+#   director  + you, by hand
+version = 1
+
+[[rule]]
+name = "harness-guards"
+lane = "director"
+paths = [
+  ".github/**", ".harness.toml", "config/merge_policy.toml", "harness/**", "scripts/harness", "scripts/agents/**",
+  "scripts/graph.py", "scripts/merge_policy.py", "scripts/ci_status.py", "scripts/check.sh",
+  "AGENTS.md", "CLAUDE.md", "REVIEW.md", ".claude/**", "agents/prompts/**",
+]
+why = "A change must not loosen the checks that judge it"
+
+[[rule]]
+name = "tests-only"
+lane = "auto"
+paths = ["tests/**", "test/**", "*.test.*", "*.spec.*", "*_test.*"]
+why = "Adding tests cannot break users; deleting them is caught by [guards]"
+
+[[rule]]
+name = "docs-and-notes"
+lane = "auto"
+paths = ["docs/**", "*.md", "work/contracts/**", "work/reviews/**", "work/notes/**", "work/progress/**"]
+why = "Prose"
+
+[[rule]]
+name = "graph-status"
+lane = "auto"
+paths = ["work/graph.json"]
+why = "PRs without the label `plan` may not change it at all (graph check --frozen)"
+
+[default]
+lane = "agent"
+
+[size]
+ignore_for_size = ["*.lock", "package-lock.json", "pnpm-lock.yaml", "work/**", "tests/fixtures/**"]
+auto_max_lines = 150
+
+[guards]
+test_deletion_bumps_to = "director"
+test_deletion_threshold_lines = 10
+force_director_labels = ["tier:T0", "needs-human", "do-not-merge", "plan"]
+task_tier_director = ["T0"]
+task_tier_agent = ["T1"]          # at least a reviewer, whatever the diff looks like
+no_task_lane = "agent"            # a branch that belongs to no task is never lane auto
+
+[overrides]
+skip_review_label = "fast-lane"   # only you apply it; it never lifts a director-lane PR
+
+[review]
+max_rounds = 3
+
+# --- Fleet: read by scripts/agents/merge_loop.sh (cron) and dispatch.sh ---------------------------------
+[global]
+automerge_enabled = false     # turn on once you trust the reviewer's verdicts on this repo
+freeze = false
+automerge_hours = ""          # e.g. "07:00-23:00"; empty = any time
+timezone = "UTC"
+max_automerges_per_day = 20
+require_green_main = true
+
+[post_merge]
+mark_task_done = true
+auto_revert_on_red_main = true
+
+[agents]
+# Paseo provider/model per role: `paseo provider ls`. A different model for the reviewer sees different bugs.
+builder_provider = "claude"
+reviewer_provider = "claude"
+planner_provider = "claude"
+max_builders = 2
+max_reviewers = 2
+auto_dispatch_tiers = ["T2", "T3"]
+night_tiers = ["T2", "T3"]
+max_open_director_prs = 3
+max_open_prs = 5
+
+[loop]
+interval_minutes = 5

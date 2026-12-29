@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "milestones": [
+    "M0"
+  ],
+  "tasks": [
+    {
+      "status": "todo",
+      "claimed_by": null,
+      "pr": null,
+      "id": "M0-02",
+      "milestone": "M0",
+      "title": "Eval set from real finished tasks",
+      "tier": "T2",
+      "deps": [],
+      "acceptance": [
+        "10 to 20 finished tasks, each with a pinned commit, the prompt and a check the original builder did not write",
+        "one command runs a builder setup over the set and prints pass rate and cost",
+        "a before/after comparison of two builder prompts is in docs/RESEARCH.md"
+      ],
+      "verify": [
+        "manual: run the set twice and compare; the difference between identical runs shows the noise"
+      ],
+      "touches": [
+        "evals/"
+      ],
+      "notes": "The new prompts follow published advice and have not been measured on our own work."
+    },
+    {
+      "status": "todo",
+      "claimed_by": null,
+      "pr": null,
+      "id": "M0-03",
+      "milestone": "M0",
+      "title": "Claim tasks without pushing to a protected main",
+      "tier": "T1",
+      "deps": [],
+      "acceptance": [
+        "start, finish and sync work when main rejects direct pushes",
+        "two racing claims still have one winner"
+      ],
+      "verify": [
+        "bash scripts/check.sh"
+      ],
+      "touches": [
+        "harness/graph.py"
+      ],
+      "notes": "GitHub branch rules and graph commits conflict today (docs/PROCESS.md). Idea: keep status on its own branch, definitions on main."
+    }
+  ]
+}

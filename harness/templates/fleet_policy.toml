@@ -1,0 +1,27 @@
+# --- Fleet: read by scripts/agents/merge_loop.sh (cron) and dispatch.sh ---------------------------------
+[global]
+automerge_enabled = false     # turn on once you trust the reviewer's verdicts on this repo
+freeze = false
+automerge_hours = ""          # e.g. "07:00-23:00"; empty = any time
+timezone = "UTC"
+max_automerges_per_day = 20
+require_green_main = true
+
+[post_merge]
+mark_task_done = true
+auto_revert_on_red_main = true
+
+[agents]
+# Paseo provider/model per role: `paseo provider ls`. A different model for the reviewer sees different bugs.
+builder_provider = "claude"
+reviewer_provider = "claude"
+planner_provider = "claude"
+max_builders = 2
+max_reviewers = 2
+auto_dispatch_tiers = ["T2", "T3"]
+night_tiers = ["T2", "T3"]
+max_open_director_prs = 3
+max_open_prs = 5
+
+[loop]
+interval_minutes = 5

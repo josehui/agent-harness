@@ -1,0 +1,87 @@
+name: harness
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+defaults:
+  run:
+    shell: bash   # adds pipefail, so a failing command in a pipe fails the step
+
+jobs:
+  # Require both jobs by name in the branch rules. `ci` has no `if:`, because GitHub counts a skipped job as passed.
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Before any code of the PR runs. HEAD is GitHub's merge commit; its first parent is the base it was merged onto
+      # (the event's base.sha can be older). On a push, the base is the pushed commit itself.
+      - name: the base commit's harness, tasks and settings
+        env:
+          PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          [ "$PR" = true ] && base=HEAD^1 || base=HEAD
+          git worktree add -q --detach "$RUNNER_TEMP/base" "$base"
+          [ -x "$RUNNER_TEMP/base/scripts/harness" ] || ln -sfn "$PWD" "$RUNNER_TEMP/first" # the PR that adds the harness
+      - uses: astral-sh/setup-uv@v7
+      - run: bash scripts/init.sh
+      - name: the task's own verify commands
+        if: github.event_name == 'pull_request'
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          [ -e "$RUNNER_TEMP/first" ] || "$RUNNER_TEMP/base/scripts/harness" verify --ci --branch "$BRANCH"
+      - name: gate
+        run: |
+          from="$RUNNER_TEMP/base"; [ -e "$RUNNER_TEMP/first" ] && from="$PWD"
+          gate="$("$from/scripts/harness" config --file "$from/.harness.toml" --get check.ci_cmd)"
+          echo "+ $gate"; bash -c "$gate"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: check-logs
+          path: .logs/
+          include-hidden-files: true
+
+  # Runs no code from the PR.
+  pr-guards:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write   # to take the approval label off again
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: new commits need a new approval
+        if: github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'director-approved')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label director-approved
+          echo "::error::commits were pushed after the Director approved; add the label director-approved again"
+          exit 1
+      - name: the task graph is unchanged, and the Director has approved what needs the Director
+        env:
+          BRANCH: ${{ github.head_ref }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PLAN: ${{ contains(github.event.pull_request.labels.*.name, 'plan') }}
+        run: |
+          git worktree add -q --detach "$RUNNER_TEMP/base" HEAD^1
+          H="$RUNNER_TEMP/base/scripts/harness"
+          if [ ! -x "$H" ]; then echo "the base branch has no harness yet"; exit 0; fi
+          if [ "$PLAN" = true ]; then "$H" graph --graph work/graph.json check
+          else "$H" graph --graph work/graph.json check --base HEAD^1 --frozen; fi
+          "$H" classify --enforce --base HEAD^1 --labels "$LABELS" --branch "$BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"

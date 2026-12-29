@@ -1,0 +1,787 @@
+"""Loop waste: one builder per task, re-run before a fixer / a red main, no re-review after a
+mechanical push, APPROVE-WITH-FOLLOWUP, per-day counters. Fake `paseo` and `gh` on PATH."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from datetime import date
+from pathlib import Path
+
+import pytest
+from demo_repo import ROOT, vendor
+
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+# Fake paseo: label queries answer $FAKE_LABEL_LS, plain listings $FAKE_ALL (default []). `run` records.
+FAKE_PASEO = r"""#!/usr/bin/env bash
+echo "PASEO $*" >> "$FAKE_LOG"
+case "$1" in
+  ls) if [[ "$*" == *--label* ]]; then echo "${FAKE_LABEL_LS:-[]}"; else echo "${FAKE_ALL:-[]}"; fi ;;
+  run) echo "Created workspace wks_abc - x"; echo "agent-9 running" ;;
+  *) exit 0 ;;
+esac
+"""
+# Fake gh: answers from files in $GH_DIR (pr_view.json, run_list, run_list_all, annotations, jobs_log, ...).
+FAKE_GH = r"""#!/usr/bin/env bash
+echo "GH $*" >> "$FAKE_LOG"
+f() { [[ -f "$GH_DIR/$1" ]] && cat "$GH_DIR/$1"; }
+jqf() {
+  if [[ " $* " == *" -q "* ]]; then local q; q=$(sed -E 's/.* -q //' <<<"$*"); jq -r "$q"; else cat; fi
+}
+case "$1 $2" in
+  "pr view") if [[ "$*" == *"--json state"* ]]; then f pr_state; else f pr_view.json; fi ;;
+  "pr list") if [[ "$*" == *--head* ]]; then f pr_head
+             elif [[ "$*" == *"--label needs-director"* ]]; then f pr_closed_nd
+             elif [[ "$*" == *author* ]]; then f pr_open; else echo "${GH_PR_LIST:-}"; fi ;;
+  "run list") if [[ "$*" == *--status* ]]; then f run_list; else f run_list_all; fi ;;
+  "run rerun") echo "rerun $3" >> "$GH_DIR/reruns" ;;
+  "run view") f jobs_log ;;
+  "run download") d=$(sed -E 's/.* -D ([^ ]+).*/\1/' <<<"$*"); mkdir -p "$d"
+                  t=tests_log; [[ -f "$GH_DIR/tests_log_$3" ]] && t="tests_log_$3"; f "$t" > "$d/tests.log" ;;
+  "pr update-branch") echo "$*" >> "$GH_DIR/actions"
+                      [[ -f "$GH_DIR/update_fail" ]] && { echo "merge conflict" >&2; exit 1; } ;;
+  "pr comment"|"pr edit"|"pr merge") echo "$*" >> "$GH_DIR/actions" ;;
+  "issue create") echo "$*" >> "$GH_DIR/issues" ;;
+  "api user") echo owner ;;
+  *) if [[ "$1" == api && "$2" == *annotations ]]; then f annotations | jqf "$@"
+     elif [[ "$1" == api && "$2" == *jobs ]]; then echo false
+     elif [[ "$1" == api && "$2" == */actions/jobs/* ]]; then f job_infra
+     fi ;;
+esac
+true
+"""
+
+
+def git(cwd: Path, *a: str) -> str:
+    env = {**os.environ, **GIT_ENV}
+    return subprocess.run(["git", *a], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout
+
+
+def commit(work: Path, path: str, text: str, msg: str) -> str:
+    (work / path).parent.mkdir(parents=True, exist_ok=True)
+    (work / path).write_text(text)
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", msg)
+    return git(work, "rev-parse", "HEAD").strip()
+
+
+TASK = {
+    "milestone": "X",
+    "title": "t",
+    "deps": [],
+    "acceptance": ["a"],
+    "verify": ["true"],
+    "touches": ["x/"],
+}
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", str(origin), str(work))
+    git(work, "checkout", "-q", "-b", "main")
+    vendor(work)
+    (work / ".gitignore").write_text("__pycache__/\n.harness/\n")
+    graph = {
+        "milestones": ["X"],
+        "tasks": [
+            {**TASK, "id": "X-01", "tier": "T1", "status": "claimed", "claimed_by": "b", "pr": None},
+            {
+                **TASK,
+                "id": "X-02",
+                "tier": "T2",
+                "status": "todo",
+                "claimed_by": None,
+                "pr": None,
+                "touches": ["y/"],
+            },
+            {**TASK, "id": "X-03", "tier": "T0", "status": "in_review", "claimed_by": "b", "pr": 9},
+        ],
+    }
+    commit(work, "work/graph.json", json.dumps(graph, indent=2) + "\n", "init")
+    commit(work, "a.txt", "1\n2\n3\n", "a")
+    git(work, "push", "-q", "origin", "main")
+    bin_dir, gh_dir = tmp_path / "bin", tmp_path / "gh"
+    bin_dir.mkdir()
+    gh_dir.mkdir()
+    for name, body in (("paseo", FAKE_PASEO), ("gh", FAKE_GH)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PASEO_")}
+    env.update(GIT_ENV)
+    env.update(
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        FAKE_LOG=str(tmp_path / "calls.log"),
+        GH_DIR=str(gh_dir),
+        HOME=str(tmp_path / "home"),
+        HARNESS_PASEO_PROJECT_ROOT=str(work),
+        HARNESS_PR_AUTHOR="owner",
+    )
+    (gh_dir / "run_list").write_text("1 success 1\n")
+    return work, env
+
+
+def run(work: Path, env: dict[str, str], script: str, *args: str) -> tuple[int, str, str]:
+    r = subprocess.run(["bash", f"harness/agents/{script}", *args], cwd=work, env=env, capture_output=True, text=True)
+    log = Path(env["FAKE_LOG"])
+    calls = log.read_text() if log.exists() else ""
+    log.write_text("")
+    return r.returncode, r.stdout + r.stderr, calls
+
+
+def gh(env: dict[str, str], name: str, body: str | dict | list) -> None:
+    Path(env["GH_DIR"], name).write_text(body if isinstance(body, str) else json.dumps(body))
+
+
+def gh_read(env: dict[str, str], name: str) -> str:
+    p = Path(env["GH_DIR"], name)
+    return p.read_text() if p.exists() else ""
+
+
+def state(env: dict[str, str]) -> Path:
+    p = Path(env["HOME"], ".demo", "state")
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+# --- 1. one builder per task --------------------------------------------------------------------
+
+
+def push_contract(work: Path, review: str) -> None:
+    git(work, "checkout", "-q", "-B", "t/X-01-x", "origin/main")
+    commit(work, "work/contracts/X-01.md", f"# Contract X-01\n\nscope\n\n## Review\n{review}\n", "contract")
+    git(work, "push", "-q", "-f", "origin", "t/X-01-x")
+    git(work, "checkout", "-q", "main")
+
+
+def test_dead_resume_builder_starts_exactly_one(repo: tuple[Path, dict[str, str]]) -> None:
+    """approved contract, builder gone. The resume builder hits a 429 at once (status error);
+    3 passes inside the cooldown start exactly one builder, and the marker names it."""
+    work, env = repo
+    push_contract(work, "CONTRACT APPROVED")
+    starts = 0
+    for i in range(3):
+        if i:  # the resume builder exited at once: listed by name and label, but in `error`
+            dead = json.dumps([{"id": "rb", "status": "error", "name": "demo: X-01 builder"}])
+            env.update(FAKE_ALL=dead, FAKE_LABEL_LS=dead)
+        _, out, calls = run(work, env, "contracts.sh")
+        starts += calls.count("PASEO run")
+        if i:
+            assert "duplicate start prevented: X-01" in out, out
+    assert starts == 1
+    assert (state(env) / "builder-starts" / "X-01").read_text().startswith("b-X-01-r")
+
+
+def test_builder_live_by_name_but_not_by_label(repo: tuple[Path, dict[str, str]]) -> None:
+    """A resume builder the label query doesn't return is still found by name: no second builder."""
+    work, env = repo
+    push_contract(work, "CONTRACT APPROVED")
+    env["FAKE_ALL"] = json.dumps([{"id": "rb", "status": "idle", "name": "demo: X-01 builder"}])
+    _, out, calls = run(work, env, "contracts.sh")
+    assert "PASEO run" not in calls, out
+
+
+def test_builder_helper_guards_dispatch_and_orphans(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    (state(env) / "builder-starts").mkdir()
+    (state(env) / "builder-starts" / "X-02").write_text("b-X-02-1")
+    code, out, calls = run(work, env, "dispatch.sh", "--task", "X-02")
+    assert code == 2 and "duplicate start prevented: X-02 (b-X-02-1" in out, out
+    assert "PASEO run" not in calls
+    (state(env) / "builder-starts" / "X-02").unlink()
+    gh(env, "pr_open", "")
+    code, out, calls = run(work, env, "dispatch.sh")
+    assert "builder started: X-02" in out and "PASEO run" in calls, out
+    assert (state(env) / "builder-starts" / "X-02").exists()
+    # orphans: a pushed branch, no live agent → resume, but not when a start was just recorded
+    push_contract(work, "CONTRACT APPROVED")
+    (state(env) / "builder-starts" / "X-01").write_text("b-X-01-r1")
+    _, out, calls = run(work, {**env, "HARNESS_ORPHAN_GRACE_MIN": "5"}, "orphans.sh")
+    assert "duplicate start prevented: X-01" in out or "within 5m grace" in out, out
+    assert "PASEO run" not in calls
+
+
+# --- 2. re-run before a fixer ---------------------------------------------------------------------
+
+
+def pr_view(env: dict[str, str], conclusion: str, comments: list[str] | None = None) -> None:
+    gh(
+        env,
+        "pr_view.json",
+        {
+            "headRefName": "t/X-02-x",
+            "headRefOid": "abc1234def",
+            "author": {"login": "owner"},
+            "comments": [{"body": c} for c in comments or []],
+            "statusCheckRollup": [
+                {
+                    "name": "ci",
+                    "conclusion": conclusion,
+                    "detailsUrl": "https://github.com/o/r/actions/runs/55/job/66",
+                }
+            ],
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "conclusion, annotations, failed, flaky, why",
+    [
+        ("CANCELLED", [], "", "", "cancelled"),
+        (
+            "FAILURE",
+            [{"message": "The self-hosted runner: demo lost communication with the server."}],
+            "",
+            "",
+            "runner lost",
+        ),
+        (
+            "FAILURE",
+            [],
+            "FAILED tests/unit/test_store.py::test_append - x\n",
+            "tests/unit/test_store.py\n",
+            "flaky",
+        ),
+    ],
+)
+def test_rerun_before_fixer(
+    repo: tuple[Path, dict[str, str]], conclusion: str, annotations: list, failed: str, flaky: str, why: str
+) -> None:
+    work, env = repo
+    (work / "config" / "flaky_tests.txt").write_text("# list\n" + flaky)
+    pr_view(env, conclusion)
+    gh(env, "annotations", annotations)
+    gh(env, "jobs_log", "check FAILED: 1/8 steps failed (tests) in 9s\n")
+    gh(env, "tests_log", failed)
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "re-run started" in out and why in out, out
+    assert gh_read(env, "reruns") == "rerun 55\n" and "PASEO run" not in calls
+    assert "demo:ci-rerun abc1234def" in gh_read(env, "actions")
+    pr_view(env, conclusion, ["re-ran <!-- demo:ci-rerun abc1234def -->"])  # red again on the same head
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "CI fixer started" in out and "PASEO run" in calls, out
+    assert gh_read(env, "reruns") == "rerun 55\n"
+
+
+def test_pr_checkout_failure_is_infra_rerun_once_then_no_fixer(repo: tuple[Path, dict[str, str]]) -> None:
+    """ci failed at checkout ('repository not found'): one re-run, then infra, never a fixer."""
+    work, env = repo
+    pr_view(env, "FAILURE")
+    gh(env, "job_infra", "true\n")
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "re-run started (infra" in out and gh_read(env, "reruns") == "rerun 55\n", out
+    pr_view(env, "FAILURE", ["re-ran <!-- demo:ci-rerun abc1234def -->"])
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "(infra) — not starting a fixer" in out and "PASEO run" not in calls, out
+
+
+@pytest.mark.parametrize(
+    "failed, flaky",
+    [
+        ("FAILED tests/unit/test_store.py::test_append - x\n", ""),  # empty list: never flaky-only
+        ("", "tests/unit/test_store.py\n"),  # no FAILED line: never flaky-only
+        (
+            "FAILED tests/unit/test_store.py::a\nFAILED tests/unit/test_x.py::b\n",
+            "tests/unit/test_store.py\n",
+        ),
+    ],
+)
+def test_rerun_not_for_real_failures(repo: tuple[Path, dict[str, str]], failed: str, flaky: str) -> None:
+    work, env = repo
+    (work / "config" / "flaky_tests.txt").write_text("# list\n" + flaky)
+    pr_view(env, "FAILURE")
+    gh(env, "annotations", [{"message": "Process completed with exit code 1."}])
+    gh(env, "jobs_log", "check FAILED: 1/8 steps failed (tests) in 9s\n")
+    gh(env, "tests_log", failed)
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "CI fixer started" in out and gh_read(env, "reruns") == "", out
+
+
+def test_rerun_new_flaky_line_opens_one_needs_human_issue(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    gh(env, "pr_open", "")
+    (work / "config" / "flaky_tests.txt").write_text("# list\ntests/unit/test_store.py::test_append\n")
+    run(work, env, "automerge.sh")
+    run(work, env, "automerge.sh")
+    issues = gh_read(env, "issues").splitlines()
+    assert len(issues) == 1 and "needs-human" in issues[0] and "test_store.py::test_append" in issues[0]
+
+
+# --- 3. re-run before red main; one fix-main agent; stop fixers of closed PRs -----------------------
+
+
+def test_main_red_rerun_then_one_fixer(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    gh(env, "pr_open", "")
+    gh(env, "run_list", "7 failure 1\n")
+    _, out, calls = run(work, env, "dispatch.sh")
+    assert gh_read(env, "reruns") == "rerun 7\n"
+    assert "builder started: X-02" in out and "main fixer" not in calls, out  # dispatch goes on
+    _, out, _ = run(work, env, "red_main.sh")
+    assert "main is green" in out or "auto_revert_on_red_main=false" in out, out  # no revert during the re-run
+    (state(env) / "builder-starts" / "X-02").unlink()
+    gh(env, "run_list_all", "7 in_progress\n")  # re-run running: completed list still shows attempt 1
+    _, out, calls = run(work, env, "dispatch.sh")
+    assert "main is RED" not in out and gh_read(env, "reruns") == "rerun 7\n", out
+    gh(env, "run_list_all", "7 completed\n")
+    gh(env, "run_list", "7 failure 2\n")  # the re-run is red too: main is red now
+    _, out, calls = run(work, env, "dispatch.sh")
+    assert "main is RED" in out and "main fixer" in calls and "--label task=main" in calls, out
+    assert gh_read(env, "reruns") == "rerun 7\n"
+    (state(env) / f"main-fixer-{git(work, 'rev-parse', '--short', 'origin/main').strip()}").unlink()
+    env["FAKE_LABEL_LS"] = json.dumps([{"id": "f2", "status": "idle", "name": "demo: other"}])  # task=main
+    _, out, calls = run(work, env, "dispatch.sh")
+    assert "PASEO run" not in calls, out  # one fix-main agent only, found by label
+
+
+def test_main_fixer_and_ci_fixer_stopped_after_merge(repo: tuple[Path, dict[str, str]], tmp_path: Path) -> None:
+    work, env = repo
+    gh(env, "pr_open", "")
+    wt = tmp_path / "fixwt"
+    git(work, "worktree", "add", "-q", "-b", "fix/main-202601140000", str(wt), "origin/main")
+    fixers = [
+        {"id": "cf", "status": "idle", "name": "demo: X-02 fixer PR #12 ci", "cwd": "/nowhere"},
+        {"id": "mf", "status": "running", "name": "demo: main fixer", "cwd": str(wt)},
+    ]
+    env["FAKE_LABEL_LS"] = json.dumps(fixers)
+    gh(env, "pr_head", "40")
+    gh(env, "pr_state", "MERGED")
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "PASEO archive --force cf" in calls and "PASEO archive --force mf" in calls, out
+    gh(env, "pr_state", "OPEN")
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "archive" not in calls
+
+
+# --- 4. no re-review after a mechanical push; 5. APPROVE-WITH-FOLLOWUP ------------------------------
+
+
+def stub_policy(work: Path, lane: str = "agent") -> None:
+    """merge_policy classify / ci_status → fixed answers (the real ones need the GitHub API)."""
+    (work / "scripts" / "merge_policy.py").write_text(
+        f'import json; print(json.dumps({{"lane": "{lane}", "reasons": []}}))\n'
+    )
+    (work / "scripts" / "ci_status.py").write_text('print("green")\n')
+
+
+def open_pr(work: Path, env: dict[str, str], head: str, comments: list[dict]) -> None:
+    stub_policy(work)  # after the branch work: commit() would otherwise take the stubs onto the PR branch
+    gh(env, "pr_open", "9")
+    gh(
+        env,
+        "pr_view.json",
+        {
+            "headRefName": "t/X-02-x",
+            "headRefOid": head,
+            "author": {"login": "owner"},
+            "mergeable": "MERGEABLE",
+            "isDraft": False,
+            "commits": [{"committedDate": "2026-01-14T10:00:00Z"}],
+            "comments": comments,
+            "labels": [],
+            "statusCheckRollup": [],
+        },
+    )
+
+
+APPROVE = {"body": "APPROVE\nready to merge", "createdAt": "2026-01-14T09:00:00Z"}
+
+
+def pr_branch(work: Path) -> str:
+    git(work, "checkout", "-q", "-b", "t/X-02-x", "origin/main")
+    sha = commit(work, "feature.txt", "f\n", "feat")
+    git(work, "push", "-q", "origin", "t/X-02-x")
+    git(work, "checkout", "-q", "main")
+    return sha
+
+
+def approve_on(env: dict[str, str], sha: str) -> None:
+    (state(env) / "approved").mkdir(exist_ok=True)
+    (state(env) / "approved" / "9").write_text(f"{sha}\t{APPROVE['createdAt']}\n")
+
+
+def rebase_pr(work: Path, main_path: str, main_text: str, resolve: str | None = None) -> str:
+    commit(work, main_path, main_text, "main moves")
+    git(work, "push", "-q", "origin", "main")
+    git(work, "checkout", "-q", "t/X-02-x")
+    if resolve is None:
+        git(work, "rebase", "-q", "origin/main")
+    else:  # conflict: resolve by hand (a real change to the PR's own diff)
+        subprocess.run(["git", "rebase", "origin/main"], cwd=work, env={**os.environ, **GIT_ENV}, capture_output=True)
+        (work / "feature.txt").write_text(resolve)
+        git(work, "add", "feature.txt")
+        subprocess.run(
+            ["git", "-c", "core.editor=true", "rebase", "--continue"],
+            cwd=work,
+            env={**os.environ, **GIT_ENV},
+            capture_output=True,
+            check=True,
+        )
+    git(work, "push", "-q", "-f", "origin", "t/X-02-x")
+    sha = git(work, "rev-parse", "HEAD").strip()
+    git(work, "checkout", "-q", "main")
+    return sha
+
+
+def test_review_clean_rebase_keeps_approve(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    approve_on(env, pr_branch(work))
+    head = rebase_pr(work, "a.txt", "1\nMAIN\n3\n")
+    open_pr(work, env, head, [APPROVE])  # APPROVE is older than the (rebased) last commit
+    code, out, calls = run(work, env, "automerge.sh")
+    assert "re-review skipped" in out and "→ merge" in out, (code, out, calls)
+    assert "pr merge 9" in gh_read(env, "actions")
+
+
+def test_review_conflict_resolution_rereviews_with_commit_list(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    approved = pr_branch(work)
+    approve_on(env, approved)
+    head = rebase_pr(work, "feature.txt", "main version\n", resolve="merged by hand\n")
+    open_pr(work, env, head, [APPROVE])
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "re-review skipped" not in out and "→ review" in out, out
+    assert "re-review: the PR was approved on " + approved[:7] in calls, out
+    assert "pr merge" not in gh_read(env, "actions")
+
+
+def test_review_unknown_approved_sha_rereviews(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    pr_branch(work)
+    approve_on(env, "0" * 40)  # not fetchable: fail closed
+    head = rebase_pr(work, "a.txt", "1\nMAIN\n3\n")
+    open_pr(work, env, head, [APPROVE])
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "→ review" in out and "pr merge" not in gh_read(env, "actions"), out
+    (state(env) / "approved" / "9").unlink()  # no record at all: same
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "→ review" in out, out
+
+
+def test_review_changes_always_stands(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    approve_on(env, pr_branch(work))
+    head = rebase_pr(work, "a.txt", "1\nMAIN\n3\n")
+    changes = {"body": "CHANGES: add a test", "createdAt": "2026-01-14T09:30:00Z"}
+    open_pr(work, env, head, [APPROVE, changes])
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "re-review skipped" not in out and "pr merge" not in gh_read(env, "actions"), out
+
+
+def test_followup_merges_and_adds_todo_task(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    head = pr_branch(work)
+    fu = {
+        "body": "APPROVE-WITH-FOLLOWUP: add a regression test for empty input",
+        "createdAt": "2026-01-14T11:00:00Z",
+    }
+    open_pr(work, env, head, [fu])
+    cfg = work.parent / "custom.toml"
+    cfg.write_text('[project]\nname = "demo"\n[check]\ncmd = "just check"\n')
+    env["HARNESS_CONFIG"] = str(cfg)
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "pr merge 9" in gh_read(env, "actions"), out
+    git(work, "fetch", "-q", "origin")
+    tasks = {t["id"]: t for t in json.loads(git(work, "show", "origin/main:work/graph.json"))["tasks"]}
+    t = tasks["X-02-F9"]
+    assert t["status"] == "todo" and t["title"] == "add a regression test for empty input"
+    assert "PR #9" in t["notes"] and t["verify"] == ["just check"]  # check.cmd
+
+
+def test_followup_on_t0_is_not_merged(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    git(work, "checkout", "-q", "-b", "t/X-03-x", "origin/main")
+    head = commit(work, "f.txt", "x\n", "feat")
+    git(work, "push", "-q", "origin", "t/X-03-x")
+    git(work, "checkout", "-q", "main")
+    fu = {"body": "APPROVE-WITH-FOLLOWUP: doc line", "createdAt": "2026-01-14T11:00:00Z"}
+    open_pr(work, env, head, [fu])
+    view = json.loads(gh_read(env, "pr_view.json"))
+    gh(env, "pr_view.json", {**view, "headRefName": "t/X-03-x"})
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "not allowed on T0" in out and "pr merge" not in gh_read(env, "actions"), out
+
+
+def test_relaxed_merge_gets_label_comment_and_log(repo: tuple[Path, dict[str, str]]) -> None:
+    """A director PR lifted to agent by the relax switch merges on APPROVE: label merged-relaxed + comment."""
+    work, env = repo
+    head = pr_branch(work)
+    open_pr(work, env, head, [{"body": "APPROVE\nok", "createdAt": "2026-01-14T11:00:00Z"}])
+    (work / "scripts" / "merge_policy.py").write_text(
+        'import json; print(json.dumps({"lane": "agent", "reasons": [], "relaxed": ["engine"]}))\n'
+    )
+    _, out, _ = run(work, env, "automerge.sh")
+    acts = gh_read(env, "actions")
+    assert "pr edit 9 --add-label merged-relaxed" in acts and "pr merge 9" in acts, out
+    assert "pr comment 9 --body Merged while the Director lane was relaxed (engine)" in acts
+    assert "merged PR #9 while Director lane relaxed (engine): review when back" in out
+
+
+def test_relaxed_pr_ignores_fast_lane(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    open_pr(work, env, pr_branch(work), [])
+    view = json.loads(gh_read(env, "pr_view.json"))
+    gh(env, "pr_view.json", {**view, "labels": [{"name": "fast-lane"}]})
+    (work / "scripts" / "merge_policy.py").write_text(
+        'import json; print(json.dumps({"lane": "agent", "reasons": [], "relaxed": ["engine"]}))\n'
+    )
+    _, out, _ = run(work, env, "automerge.sh", "--dry-run")
+    assert "→ review" in out and "→ merge" not in out, out
+
+
+def test_followup_documented_in_prompts() -> None:
+    txt = (ROOT / "harness/prompts/reviewer.md").read_text()
+    assert "APPROVE-WITH-FOLLOWUP" in txt and "T0" in txt
+
+
+# --- 6. counters ---------------------------------------------------------------------------------
+
+
+def test_counters_per_day() -> None:
+    from harness.dash import looplog as server
+
+    lines = [
+        "[22:00:00] builder started: X-01 (b) — t",
+        "[22:01:00] reviewer started: PR #3 — t",
+        "[23:59:00] contracts: duplicate start prevented: X-01 (b started 1m ago, cooldown 30m)",
+        "[00:00:05] ci-fix: PR #4 CI fixer started (1/3)",
+        "[00:01:00] PR #4: ci re-run went green (abc)",
+        "[00:02:00] PR #5: re-review skipped (only a merge/rebase of main since APPROVE on abc)",
+        "[00:03:00] contracts: X-01 CONTRACT APPROVED — no live builder, started resume builder b-r",
+        "[00:04:00] builder started: X-02 (b2) — t (main red)",
+        "no timestamp: main fixer started at abc",
+    ]
+    rows = server.waste_counters(lines, date(2026, 1, 14))
+    assert rows == [
+        {
+            "day": "2026-01-13",
+            "builder": 1,
+            "reviewer": 1,
+            "fixer": 0,
+            "dup_prevented": 1,
+            "rerun_green": 0,
+            "rereview_skipped": 0,
+            "red_builder": 0,
+        },
+        {
+            "day": "2026-01-14",
+            "builder": 2,
+            "reviewer": 0,
+            "fixer": 2,
+            "dup_prevented": 0,
+            "rerun_green": 1,
+            "rereview_skipped": 1,
+            "red_builder": 1,
+        },
+    ]
+    assert "| **total** | 3 | 1 | 2 | 1 | 1 | 1 | 1 |" in server.waste_table(rows)
+
+
+def test_waste_reads_a_tail_across_rotated_files(tmp_path: Path) -> None:
+    """Only the bytes for the last N days are read, rotated generations included; same rows as a full scan."""
+    from harness.dash import looplog
+
+    def day(i: int) -> str:
+        return "".join(f"[{h:02}:00:00] builder started: X-{i} — t\n" for h in range(i % 3 + 1)) + "x" * 300 + "\n"
+
+    log = tmp_path / "merge_loop.log"
+    old = "".join(day(i) for i in range(20))
+    log.with_name("merge_loop.log.1").write_text(old)  # rotated: oldest days
+    log.write_text(day(20) + day(21))
+    full = looplog.waste_counters((old + log.read_text()).splitlines(), date.fromtimestamp(log.stat().st_mtime))
+    reads: list[int] = []
+    real = looplog.tail
+    looplog._MEMO.clear()
+    try:
+        looplog.tail = lambda p, n: reads.append(n) or real(p, n)  # type: ignore[assignment]
+        got = looplog.waste_from_log(log, days=7, chunk=512)
+    finally:
+        looplog.tail = real  # type: ignore[assignment]
+    assert [r["builder"] for r in got] == [r["builder"] for r in full[-7:]]
+    assert [r["day"] for r in got] == [r["day"] for r in full[-7:]]
+    assert got[-1]["day"] == date.fromtimestamp(log.stat().st_mtime).isoformat()
+    assert max(reads) < len(old) + len(log.read_text())  # never the whole history
+    assert looplog.waste_from_log(log, days=7, chunk=512) is got  # memoised until the log changes
+
+
+# --- needs-director label: PRs waiting on the Director ---------------------------------------------
+
+
+def director_pr(work: Path, env: dict[str, str], comments: list[dict], ci: str = "green", **view) -> None:
+    open_pr(work, env, pr_branch(work), comments)
+    stub_policy(work, "director")
+    (work / "scripts" / "ci_status.py").write_text(f'print("{ci}")\n')
+    gh(env, "pr_view.json", json.loads(gh_read(env, "pr_view.json")) | view)
+
+
+def label_edits(env: dict[str, str]) -> list[str]:
+    return [ln for ln in gh_read(env, "actions").splitlines() if "needs-director" in ln]
+
+
+def test_needs_director_added_once_then_removed(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    approve = {"body": "APPROVE ok", "createdAt": "2026-01-14T11:00:00Z"}
+    director_pr(work, env, [approve])
+    _, out, _ = run(work, env, "automerge.sh")
+    assert label_edits(env) == ["pr edit 9 --add-label needs-director"], out
+    view = json.loads(gh_read(env, "pr_view.json")) | {"labels": [{"name": "needs-director"}]}
+    gh(env, "pr_view.json", view)
+    run(work, env, "automerge.sh")  # still waiting, label present: no edit
+    assert len(label_edits(env)) == 1
+    changes = {"body": "CHANGES: fix it", "createdAt": "2026-01-14T12:00:00Z"}
+    gh(env, "pr_view.json", view | {"comments": [approve, changes]})
+    run(work, env, "automerge.sh")
+    assert label_edits(env)[1:] == ["pr edit 9 --remove-label needs-director"]
+
+
+@pytest.mark.parametrize(
+    ("ci", "view", "waits"),
+    [
+        ("red", {}, False),  # CI red (any reason but pr-guards' missing label): not the Director's turn
+        ("pending", {}, False),
+        ("green", {"isDraft": True}, False),
+        (
+            "red",
+            {
+                "statusCheckRollup": [
+                    {"name": "pr-guards", "conclusion": "FAILURE", "startedAt": "2026-01-14T10:01:00Z"}
+                ]
+            },
+            True,
+        ),  # protected path without director-approved
+    ],
+)
+def test_needs_director_rule(repo: tuple[Path, dict[str, str]], ci: str, view: dict, waits: bool) -> None:
+    work, env = repo
+    director_pr(work, env, [{"body": "APPROVE ok", "createdAt": "2026-01-14T11:00:00Z"}], ci, **view)
+    _, out, _ = run(work, env, "automerge.sh")
+    assert label_edits(env) == (["pr edit 9 --add-label needs-director"] if waits else []), out
+
+
+def test_needs_director_dropped_from_closed_prs(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    gh(env, "pr_closed_nd", "41\n42\n")
+    run(work, env, "automerge.sh")
+    assert label_edits(env) == [
+        "pr edit 41 --remove-label needs-director",
+        "pr edit 42 --remove-label needs-director",
+    ]
+
+
+# --- no fixer for failures inherited from a red main ------------------------------------------
+
+A, B = "tests/unit/test_a.py::test_a", "tests/unit/test_b.py::test_b"
+
+
+def red_main_with(env: dict[str, str], failed: list[str]) -> None:
+    gh(env, "run_list", "7 failure 2\n")  # main red, re-run already spent
+    (state(env) / "main-rerun-7").write_text("1")
+    gh(env, "tests_log_7", "".join(f"FAILED {t} - x\n" for t in failed))
+
+
+def pr_red_with(env: dict[str, str], failed: list[str], steps: str = "tests") -> None:
+    pr_view(env, "FAILURE")
+    gh(env, "jobs_log", f"check FAILED: 1/8 steps failed ({steps}) in 9s\n")
+    gh(env, "tests_log_55", "".join(f"FAILED {t} - x\n" for t in failed))
+
+
+def test_inherited_only_no_fixer_then_retrigger_on_green(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    red_main_with(env, [A, B])
+    pr_red_with(env, [A])
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "inherited from main" in out and "PASEO run" not in calls, out
+    _, out, calls = run(work, env, "ci_fix.sh", "9")  # main still red: wait, no fixer
+    assert "waiting (main red)" in out and "PASEO run" not in calls, out
+    gh(env, "run_list", "8 success 1\n")
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "ci re-triggered" in out and "pr update-branch 9" in gh_read(env, "actions"), out
+    assert "PASEO run" not in calls and not (state(env) / "inherited" / "9").exists()
+
+
+def test_inherited_update_branch_fails_starts_fixer(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    red_main_with(env, [A])
+    pr_red_with(env, [A])
+    run(work, env, "ci_fix.sh", "9")
+    gh(env, "run_list", "8 success 1\n")
+    gh(env, "update_fail", "")
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "update-branch failed: merge conflict" in out and "CI fixer started" in out, out
+
+
+def test_inherited_marker_for_old_head_is_dropped(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    (state(env) / "inherited").mkdir()
+    (state(env) / "inherited" / "9").write_text("oldhead\n")
+    pr_red_with(env, [A])  # main green, PR red on its own
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "CI fixer started" in out and "update-branch" not in gh_read(env, "actions"), out
+
+
+@pytest.mark.parametrize(
+    "pr_failed, steps",
+    [([A, B], "tests"), ([A], "lint tests"), ([], "tests")],
+    ids=["own-failure", "lint-also-failed", "pr-set-empty"],
+)
+def test_inherited_not_when_own_failure(repo: tuple[Path, dict[str, str]], pr_failed: list[str], steps: str) -> None:
+    work, env = repo
+    red_main_with(env, [A])
+    pr_red_with(env, pr_failed, steps)
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "CI fixer started" in out and "inherited" not in out, out
+    if pr_failed == [A, B]:
+        prompt = calls[calls.index("PASEO run") :]
+        assert f"Your failing tests: {B}" in prompt and f"ignore: {A}" in prompt, prompt
+
+
+# --- 5. main `ci` cancelled by a newer push, only graph-only commits after it: re-run once -------------
+
+
+def push_code_then_graph(work: Path) -> str:
+    sha = commit(work, "b.txt", "code\n", "feat: code")
+    graph = json.loads((work / "work/graph.json").read_text())
+    commit(work, "work/graph.json", json.dumps({**graph, "x": 1}, indent=2) + "\n", "chore(graph): X done")
+    git(work, "push", "-q", "origin", "main")
+    return sha
+
+
+def test_ci_rerun_newest_cancelled_code_commit_once(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    sha = push_code_then_graph(work)
+    gh(env, "run_list_all", "12 1 completed cancelled\n11 1 completed cancelled\n")
+    _, out, calls = run(work, env, "ci_rerun.sh")
+    assert gh_read(env, "reruns") == "rerun 12\n", out
+    assert f"--commit {sha}" in calls and "--event push" in calls  # graph-only HEAD skipped; no PR runs
+    assert f"ci-rerun: {sha[:7]} (cancelled by a newer push)" in out
+    assert json.loads((state(env) / "ci-rerun.json").read_text()) == {sha: 12}
+    _, out, _ = run(work, env, "ci_rerun.sh")  # next pass: GitHub still lists the cancelled attempt
+    assert gh_read(env, "reruns") == "rerun 12\n", out
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        "",
+        "12 1 queued \n",
+        "12 2 in_progress \n",
+        "12 1 completed success\n",
+        "13 1 queued \n12 1 completed cancelled\n",
+    ],
+)
+def test_ci_rerun_waits_when_a_run_is_live_or_green(repo: tuple[Path, dict[str, str]], runs: str) -> None:
+    work, env = repo
+    push_code_then_graph(work)
+    gh(env, "run_list_all", runs)
+    _, out, _ = run(work, env, "ci_rerun.sh")
+    assert gh_read(env, "reruns") == "" and "ci-rerun" not in out, out

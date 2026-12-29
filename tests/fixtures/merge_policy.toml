@@ -1,0 +1,137 @@
+version = 1
+
+[global]
+automerge_enabled = true
+freeze = false
+automerge_hours = ""
+timezone = "Europe/Paris"
+max_automerges_per_day = 100
+require_green_main = true
+
+[size]
+ignore_for_size = ["uv.lock", "work/reviews/**", "work/contracts/**", "work/PROGRESS.md", "tests/fixtures/**"]
+auto_max_lines = 150
+
+[[rule]]
+name = "money-path"
+lane = "director"
+paths = ["src/demo/billing/**", "src/demo/payouts/**", "src/demo/ledger/**", "config/limits.toml", "config/limits.local.toml", "config/quotas*"]
+why = "T0: payments"
+
+[[rule]]
+name = "harness-guards"
+lane = "director"
+paths = [
+  ".github/**", "config/merge_policy.toml", "config/gates*", "AGENTS.md", "deploy/**", ".harness.toml",
+  "harness/policy.py", "harness/ci_status.py", "harness/graph.py", "harness/config.py", "harness/__main__.py",
+  "scripts/merge_policy.py", "scripts/ci_status.py", "scripts/graph.py",
+  "scripts/agents/automerge.sh", "scripts/agents/merge_loop.sh", "scripts/agents/red_main.sh",
+  "harness/agents/automerge.sh", "harness/agents/merge_loop.sh", "harness/agents/red_main.sh",
+]
+why = "Changes to the rules themselves; an agent must never relax its own guardrails"
+
+[[rule]]
+name = "data-rules"
+lane = "director"
+paths = ["src/demo/data/**/schema*", "src/demo/reports/totals*", "src/demo/mcp/permissions*"]
+why = "T1: data rules and permission scopes"
+
+[[rule]]
+name = "engine"
+lane = "director"
+paths = ["src/demo/engine/**"]
+why = "T1: calculation results"
+relaxed_lane = "agent"
+relaxed_until = "2026-01-01T00:00:00Z"
+
+[[rule]]
+name = "deps"
+lane = "agent"
+paths = ["pyproject.toml", "uv.lock"]
+why = "New or changed dependencies; the reviewer checks there's an ADR"
+
+[[rule]]
+name = "product-code"
+lane = "agent"
+paths = ["src/**", "migrations/**"]
+why = "T2 default for code"
+
+[[rule]]
+name = "tests-only"
+lane = "auto"
+paths = ["tests/**"]
+why = "Adding tests can't break prod, and CI proves they pass"
+
+[[rule]]
+name = "docs-and-notes"
+lane = "auto"
+paths = ["docs/**", "*.md", "work/notes/**", "work/contracts/**", "work/reviews/**", "work/PROGRESS.md", "agents/prompts/**", "agents/skills/**", ".opencode/skills/**", ".claude/skills/**", ".agents/skills/**"]
+why = "T3: prose, prompts and skills"
+
+[[rule]]
+name = "dev-scripts"
+lane = "agent"
+paths = ["scripts/**", "Makefile", ".pre-commit-config.yaml"]
+why = "Harness scripts affect every agent; light review"
+
+[[rule]]
+name = "graph-status"
+lane = "auto"
+paths = ["work/graph.json"]
+why = "Status/claim/PR fields only; protected fields are checked separately by graph.py check --base"
+
+[default]
+lane = "agent"
+
+[guards]
+test_deletion_bumps_to = "director"
+test_deletion_threshold_lines = 10
+force_director_labels = ["tier:T0", "needs-human", "do-not-merge", "plan"]
+plan_agent_tiers = ["T2", "T3"]
+task_tier_director = ["T0"]
+
+[overrides]
+skip_review_label = "fast-lane"
+
+[review]
+max_rounds = 5
+second_reviewer_for_director = false
+auto_lane_spot_check_every = 5
+
+[post_merge]
+mark_task_done = true
+auto_revert_on_red_main = true
+
+[agents]
+builder_thinking = "medium"
+reviewer_thinking = "medium"
+planner_thinking = "medium"
+builder_provider = "opencode/router/default"
+reviewer_provider = "opencode/router/model-b"
+planner_provider = "opencode/router/model-c"
+max_builders = 5
+max_reviewers = 5
+auto_dispatch_tiers = ["T1", "T2", "T3"]
+night_tiers = ["T2", "T3"]
+max_open_director_prs = 5
+max_open_prs = 10
+host_timeout_s = 15
+host_down_grace_min = 20
+[[agents.host]]
+name = "host-a"
+paseo = "192.0.2.10:6767"
+max_builders = 3
+max_reviewers = 3
+project_root = "/srv/demo"
+local_data = "mirror"
+secret = "file:~/.demo/secrets/paseo-host-a"
+[[agents.host]]
+name = "host-b"
+paseo = ""
+max_builders = 2
+max_reviewers = 3
+project_root = ""
+local_data = true
+
+[loop]
+interval_minutes = 5

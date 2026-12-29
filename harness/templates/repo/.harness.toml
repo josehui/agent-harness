@@ -1,0 +1,15 @@
+# Harness settings for this project. All keys: docs/REFERENCE.md in the harness repo.
+[project]
+name = "{{project}}"
+main_branch = "{{main}}"
+
+[check]
+cmd = "{{check_cmd}}"
+workflow = "harness.yml"
+
+[prompts]
+# <role>.md here replaces the built-in prompt of that role.
+dir = "agents/prompts"
+
+[policy]
+file = "config/merge_policy.toml"

@@ -1,0 +1,414 @@
+"""harness dash: state assembly from fixtures (no network), SSE change detection, error capture."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from demo_repo import policy_without_hosts
+
+from harness import dash, policy
+
+
+@pytest.fixture(autouse=True)
+def _policy_without_hosts(demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The repo policy minus its [[agents.host]] tables: these tests fake the one local `paseo ls`
+    (host polling runs the real CLI; covered in test_hosts.py).
+    `max_rounds` pinned to 3 to match the PR #8 fixture (live value is a Director tunable)."""
+    p = tmp_path / "policy.toml"
+    p.write_text(re.sub(r"(?m)^max_rounds = \d+", "max_rounds = 3", policy_without_hosts()))
+    monkeypatch.setattr(policy, "POLICY", p)
+
+
+GRAPH = {
+    "version": 1,
+    "milestones": ["M0", "H"],
+    "tasks": [
+        {
+            "id": "M0-01",
+            "milestone": "M0",
+            "title": "a",
+            "tier": "T2",
+            "deps": [],
+            "status": "done",
+            "claimed_by": "b-1",
+            "pr": 1,
+            "acceptance": ["x"],
+            "verify": ["make check"],
+            "touches": ["src/a.py"],
+        },
+        {
+            "id": "H-01",
+            "milestone": "H",
+            "title": "b",
+            "tier": "T1",
+            "deps": ["M0-01"],
+            "status": "needs-human",
+            "claimed_by": None,
+            "pr": None,
+            "acceptance": ["y"],
+            "verify": ["make check"],
+            "touches": [],
+            "notes": "3 review rounds",
+        },
+    ],
+}
+
+
+def pr(number: int, branch: str, path: str, comments: list[str]) -> dict:
+    return {
+        "number": number,
+        "title": f"PR {number}",
+        "url": f"https://github.com/o/r/pull/{number}",
+        "headRefName": branch,
+        "labels": [],
+        "mergeable": "MERGEABLE",
+        "isDraft": False,
+        "files": [{"path": path, "additions": 5, "deletions": 0}],
+        "commits": [{"committedDate": "2026-01-03T07:00:00Z"}],
+        "comments": [{"body": b, "createdAt": "2026-01-03T08:00:00Z"} for b in comments],
+        "statusCheckRollup": [
+            {
+                "__typename": "CheckRun",
+                "name": "ci",
+                "workflowName": "ci",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-01-03T07:01:00Z",
+            }
+        ],
+    }
+
+
+PRS = [
+    pr(7, "t/M0-01-a", "config/merge_policy.toml", ["APPROVE looks good"]) | {"labels": [{"name": "needs-director"}]},
+    pr(8, "t/H-01-b", "docs/x.md", ["CHANGES: a", "CHANGES: b", "CHANGES: c"]),
+]
+RELAXED_MERGED: list[dict] = []  # `gh pr list --state merged --label merged-relaxed`
+AGENTS = [
+    {
+        "id": "u1",
+        "shortId": "u1",
+        "name": "demo: H-01 build",
+        "status": "running",
+        "provider": "p",
+        "created": "now",
+    },
+    {"id": "u2", "shortId": "u2", "name": "demo: review PR #8", "status": "idle", "provider": "p"},
+    {"id": "u3", "shortId": "u3", "name": "other: M0-01 build", "status": "running", "provider": "p"},
+]
+
+
+def canned(cmd: list[str]) -> str:
+    if cmd[:3] == ["gh", "pr", "list"]:
+        return json.dumps(RELAXED_MERGED if "merged-relaxed" in cmd else PRS)
+    if cmd[:2] == ["paseo", "ls"]:
+        return json.dumps(AGENTS)
+    if cmd[:3] == ["paseo", "provider", "models"]:
+        return json.dumps([{"id": "router/model-d", "thinkingOptionIds": ["low", "high"]}])
+    if cmd[:3] == ["gh", "run", "list"]:
+        assert cmd[cmd.index("--workflow") + 1] == "ci.yml"  # check.workflow, not whatever ran last
+        return json.dumps([{"conclusion": "success", "status": "completed", "url": "u"}])
+    if cmd[:3] == ["gh", "repo", "view"]:
+        return "https://github.com/o/r\n"
+    raise AssertionError(cmd)
+
+
+def collect(tmp_path: Path, runner=canned, perf: dict | None = None) -> dict:
+    gp = tmp_path / "graph.json"
+    gp.write_text(json.dumps(GRAPH))
+    log = tmp_path / "loop.log"
+    log.write_text("\n".join(f"line {i}" for i in range(50)))
+    pp = tmp_path / "perf-nightly.json"
+    if perf is not None:
+        pp.write_text(json.dumps(perf))
+    dash._CATALOG.clear()  # in-process 10-min cache would leak between tests
+    return dash.collect(
+        runner=runner,
+        log_path=log,
+        graph_path=gp,
+        perf_path=pp,
+        launch_path=tmp_path / "launch-failures.json",
+        requests_path=tmp_path / "requests.json",
+        untested_path=tmp_path / "main-untested",  # the host's real mark would leak in
+    )
+
+
+def test_state_assembly(tmp_path: Path) -> None:
+    s = collect(tmp_path)
+    assert s["errors"] == {}
+    assert s["model_catalog"]["omp"] == [{"id": "omp/router/model-d", "thinking": ["low", "high"]}]
+    assert s["project"] == "demo" and s["repo_url"].startswith("https://github.com/")
+    assert [t["id"] for t in s["tasks"]] == ["M0-01", "H-01"]
+    assert s["tasks"][1]["deps"] == ["M0-01"] and s["tasks"][0]["pr"] == 1
+    assert set(s["tasks"][1]) == set(dash.TASK_LIST_FIELDS)  # acceptance/notes/… only via /api/task/<id>
+    m0, h = s["milestones"]
+    assert (m0["id"], m0["done"], m0["total"], h["needs-human"]) == ("M0", 1, 1, 1)
+    p7, p8 = s["prs"]
+    assert (p7["lane"], p7["ci"], p7["review"], p7["task"]) == (
+        "director",
+        "green",
+        "APPROVE looks good",
+        "M0-01",
+    )
+    assert (p8["review"], p8["round"]) == ("CHANGES: c", 3)
+    assert [a["id"] for a in s["agents"]] == ["u1", "u2"]  # other project filtered out
+    assert (s["agents"][0]["role"], s["agents"][0]["task"]) == ("builder", "H-01")
+    assert s["agents"][1]["role"] == "reviewer"
+    assert len(s["loop_log"]) == 30 and s["loop_log"][-1] == "line 49"
+    assert s["main_ci"]["conclusion"] == "success"
+    assert {"freeze", "automerge_hours", "in_hours", "budgets"} <= s["policy"].keys()
+    kinds = {(n["kind"], n.get("pr") or n.get("task")) for n in s["needs_you"]}
+    assert kinds == {("merge", 7), ("needs-human", "H-01"), ("rounds", 8)}  # 7: labelled needs-director
+
+
+def test_perf_nightly_shown_and_two_red_nights_need_you(tmp_path: Path) -> None:
+    assert collect(tmp_path)["perf_nightly"] is None  # no state file yet
+    red = {"status": "red", "streak": 1, "failed": ["test_a"], "url": "u", "issue": None}
+    s = collect(tmp_path, perf=red)
+    assert s["perf_nightly"]["failed"] == ["test_a"]
+    assert all(n["kind"] != "perf-nightly" for n in s["needs_you"])  # one red night: visible, not a note
+    s = collect(tmp_path, perf=red | {"streak": 2, "issue": 206})
+    (n,) = [n for n in s["needs_you"] if n["kind"] == "perf-nightly"]
+    assert n["issue"] == 206 and "red 2 nights: test_a" in n["why"]
+
+
+def test_stale_and_director_requests_need_you(tmp_path: Path) -> None:
+    req = {"waiting": [4, 5, 6], "stale": [4], "director": [9], "options": {"9": "Paid or free source?"}}
+    (tmp_path / "requests.json").write_text(json.dumps(req))
+    s = collect(tmp_path)
+    assert [(n["kind"], n["issue"]) for n in s["needs_you"] if n["kind"] == "request"] == [
+        ("request", 4),
+        ("request", 9),
+    ]
+    (d,) = [n for n in s["needs_you"] if n.get("issue") == 9]
+    assert "Paid or free source?" in d["why"] and "/decide <n>: note" in d["why"]
+
+
+def test_needs_human_waits_for_its_deps(tmp_path: Path) -> None:
+    later = GRAPH["tasks"][1] | {"id": "P2-01", "deps": ["H-01"]}  # H-01 is not done
+    gp = tmp_path / "graph.json"
+    gp.write_text(json.dumps(GRAPH | {"tasks": [*GRAPH["tasks"], later]}))
+    s = dash.collect(runner=canned, log_path=tmp_path / "none.log", graph_path=gp)
+    assert {n.get("task") for n in s["needs_you"]} >= {"H-01"}
+    assert all(n.get("task") != "P2-01" for n in s["needs_you"])
+
+
+def test_needs_human_pr_needs_you_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ci_fix.sh labels a PR needs-human: listed, unless its task (needs-human too) already is."""
+    nh = [{"name": "needs-human"}]
+    lone = pr(11, "fix/x", "docs/y.md", []) | {"labels": nh}
+    monkeypatch.setattr(
+        sys.modules[__name__], "PRS", [*PRS, lone, pr(12, "t/H-01-b", "docs/z.md", []) | {"labels": nh}]
+    )
+    s = collect(tmp_path)
+    assert [n["pr"] for n in s["needs_you"] if n["kind"] == "needs-human" and "pr" in n] == [11]
+
+
+def test_main_untested_needs_you(tmp_path: Path) -> None:
+    gp = tmp_path / "graph.json"
+    gp.write_text(json.dumps(GRAPH))
+    up = tmp_path / "main-untested"
+    s = dash.collect(runner=canned, log_path=tmp_path / "none.log", graph_path=gp, untested_path=up)
+    assert "main_untested" not in s and all(n["kind"] != "main-untested" for n in s["needs_you"])
+    up.write_text("abc1234def0 42\n")  # written by main_untested_check (merge loop)
+    s = dash.collect(runner=canned, log_path=tmp_path / "none.log", graph_path=gp, untested_path=up)
+    (n,) = [n for n in s["needs_you"] if n["kind"] == "main-untested"]
+    assert s["main_untested"] == {"sha": "abc1234def0", "minutes": 42} and "after 42 min" in n["why"]
+    assert n["url"].endswith("/commit/abc1234def0")
+
+
+def test_repeated_launch_failure_needs_you(tmp_path: Path) -> None:
+    gp = tmp_path / "graph.json"
+    gp.write_text(json.dumps(GRAPH))
+    lp = tmp_path / "launch-failures.json"  # written by paseo_launch (_common.sh)
+    row = {
+        "host": "local",
+        "reason": "Error: Failed to create agent: Transport",
+        "last": "2026-01-02T12:00:00Z",
+    }
+    lp.write_text(
+        json.dumps({"demo: M0-05 builder": row | {"count": 2}, "demo: pr9 reviewer PR #9": row | {"count": 1}})
+    )
+
+    def launches() -> list[dict]:
+        s = dash.collect(runner=canned, log_path=tmp_path / "none.log", graph_path=gp, launch_path=lp)
+        assert "launch_failures" not in s["errors"]
+        return [n for n in s["needs_you"] if n["kind"] == "launch"]
+
+    (n,) = launches()  # one failure is not yet a pattern
+    assert n["why"] == "launch failing x2: demo: M0-05 builder - Error: Failed to create agent: Transport"
+    assert n["at"] == "2026-01-02T12:00:00Z"
+    lp.write_text(json.dumps({"demo: pr9 reviewer PR #9": row | {"count": 1}}))  # M0-05 started
+    assert launches() == []
+    lp.write_text("{not json")
+    s = dash.collect(runner=canned, log_path=tmp_path / "none.log", graph_path=gp, launch_path=lp)
+    assert "launch_failures" in s["errors"] and s["tasks"]  # a source error, not a crash
+
+
+def test_source_failure_is_captured(tmp_path: Path) -> None:
+    def broken(cmd: list[str]) -> str:
+        if cmd[0] == "paseo":
+            raise FileNotFoundError("paseo")
+        return canned(cmd)
+
+    s = collect(tmp_path, broken)
+    assert "agents" in s["errors"] and s["agents"] == []
+    assert len(s["prs"]) == 2 and len(s["tasks"]) == 2
+
+
+def test_sse_changed_only_on_difference() -> None:
+    cache = dash.Cache({"a": 1, "collected_at": "t0"})
+    events = dash.sse_events(cache, heartbeat=0.05)
+    assert next(events).startswith("event: heartbeat")
+    assert not cache.update({"a": 1, "collected_at": "t1"})  # only the timestamp moved
+    assert next(events).startswith("event: heartbeat")
+
+    got: list[str] = []
+    th = threading.Thread(target=lambda: got.append(next(dash.sse_events(cache, heartbeat=5))))
+    th.start()
+    while not cache.cond._waiters:  # type: ignore[attr-defined]  # wait until the listener blocks
+        pass
+    assert cache.update({"a": 2})
+    th.join(2)
+    assert got == [f"event: changed\ndata: {cache.hash}\n\n"]
+
+
+def test_polls_fast_only_while_a_page_is_open(tmp_path: Path) -> None:
+    """with no browser open the dash still started paseo and gh every 20 s, all day. An opened
+    page gets a fresh state at once; after it closes the idle pace is back."""
+    import http.client
+    import time
+    from http.server import ThreadingHTTPServer
+
+    from harness.dash import server
+
+    cache, polls = dash.Cache(), []
+
+    def collector() -> dict:
+        polls.append(time.monotonic())
+        return {"n": len(polls)}
+
+    def until(ok: Callable[[], bool]) -> None:
+        end = time.monotonic() + 20
+        while not ok():
+            assert time.monotonic() < end
+            time.sleep(0.01)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cache))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    poller = threading.Thread(target=dash.poll_forever, args=(cache, 0.05, collector, 3600), daemon=True)
+    poller.start()
+    until(lambda: len(polls) == 1)
+    time.sleep(0.3)
+    assert len(polls) == 1  # idle
+    page = http.client.HTTPConnection("127.0.0.1", httpd.server_port)
+    page.request("GET", "/api/events")
+    frame = page.getresponse()
+    assert frame.readline() == b"event: changed\n"  # collected because the page opened
+    until(lambda: len(polls) >= 4)
+    frame.close()
+    page.close()
+    until(lambda: cache.viewers == 0)  # the next frame finds the page gone
+    time.sleep(0.2)
+    n = len(polls)
+    time.sleep(0.3)
+    assert len(polls) == n
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_state_gzip_and_task_detail(tmp_path: Path) -> None:
+    """Big JSON goes gzipped when accepted (plain otherwise); the side panel gets the full task by id."""
+    import gzip
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from harness.dash import server
+
+    gp = tmp_path / "graph.json"
+    gp.write_text(json.dumps(GRAPH))
+    state = {"tasks": [{"id": f"X-{i}", "title": "t" * 40} for i in range(100)]}
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(dash.Cache(state), graph_path=gp))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_port}"
+
+    def get(path: str, enc: str | None = None) -> tuple[int, str | None, bytes]:
+        req = urllib.request.Request(base + path, headers={"Accept-Encoding": enc} if enc else {})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, r.headers.get("Content-Encoding"), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, None, e.read()
+
+    try:
+        code, enc, body = get("/api/state", "br, gzip;q=0.8")
+        plain = get("/api/state")
+        refused = get("/api/state", "gzip;q=0")
+        detail = get("/api/task/H-01", "gzip")
+        missing = get("/api/task/NOPE")
+    finally:
+        httpd.shutdown()
+    assert (code, enc) == (200, "gzip") and json.loads(gzip.decompress(body))["tasks"][99]["id"] == "X-99"
+    assert len(body) < len(plain[2]) / 4
+    assert plain[1] is None and refused[1] is None and json.loads(refused[2]) == json.loads(plain[2])
+    assert detail[0] == 200 and json.loads(detail[2])["notes"] == "3 review rounds"  # small: not gzipped
+    assert json.loads(detail[2])["acceptance"] == ["y"]
+    assert missing[0] == 404
+
+
+def test_bad_config_exits_2_without_traceback(tmp_path: Path, monkeypatch) -> None:
+    bad = tmp_path / "bad.toml"
+    bad.write_text("[dashboard]\nport = 'x'\n")
+    env = {**os.environ, "HARNESS_CONFIG": str(bad)}
+    r = subprocess.run([sys.executable, "-m", "harness", "dash"], capture_output=True, text=True, env=env, timeout=30)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert r.stdout.startswith("ERROR harness-config: invalid value for 'dashboard.port'") and "hint:" in r.stdout
+    assert "Traceback" not in r.stdout + r.stderr
+
+    monkeypatch.setenv("HARNESS_CONFIG", str(bad))  # config breaking mid-run: page keeps serving
+    s = collect(tmp_path)
+    assert "config" in s["errors"] and len(s["tasks"]) == 2
+
+
+def test_relax_switch_shown_and_relaxed_merges_need_you(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    sw = tmp_path / "director-relax.json"
+    monkeypatch.setattr(policy, "director_relax_file", lambda project=None: sw)
+    s = collect(tmp_path)
+    assert s["policy"]["director_relax"] is None
+    scopes = {x["name"]: x["locked"] for x in s["policy"]["relax_scopes"]}
+    assert scopes["money-path"] and scopes["harness-guards"] and not scopes["engine"] and not scopes["plan"]
+    until = (datetime.now(UTC) + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    sw.write_text(json.dumps({"until": until, "scope": ["engine"], "set_at": "x", "set_by": "dashboard"}))
+    monkeypatch.setattr(sys.modules[__name__], "RELAXED_MERGED", [{"number": 5, "title": "t", "url": "u"}])
+    s = collect(tmp_path)
+    assert s["policy"]["director_relax"]["until"] == until
+    assert {"kind": "merged-relaxed", "pr": 5, "why": "merged while relaxed, review when back"} in s["needs_you"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
+def test_relax_panel_renders_with_node() -> None:
+    page = dash.INDEX.read_text()
+    fn = page.split("// relaxHtml:begin")[1].split("// relaxHtml:end")[0].split("\n", 1)[1]
+    esc = page.split("const esc = ")[1].split(";\n")[0]
+    scopes = [
+        {"name": "money-path", "why": "T0", "locked": True},
+        {"name": "engine", "why": "T1", "locked": False},
+    ]
+    for rx in (
+        None,
+        {"until": "2026-01-16T10:00:00Z", "scope": ["engine"], "set_at": "a", "set_by": "dashboard"},
+    ):
+        st = {"policy": {"director_relax": rx, "relax_scopes": scopes, "max_relax_hours": 72}}
+        js = f"const esc = {esc};\n{fn}\nprocess.stdout.write(relaxHtml({json.dumps(st)}));"
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout
+        assert '<input type="checkbox" disabled> money-path' in out and 'value="engine" checked' in out
+        assert ("restore now" in out and "RELAXED until 2026-01-16T10:00:00Z" in out) == bool(rx)
