@@ -359,7 +359,7 @@ def main_worktree() -> Path | None:
 
 def _advance_local_main(commit: str, old: str, graph_rel: str) -> bool:
     """No remote: compare-and-swap refs/heads/<main>, then refresh the graph file where main is checked out."""
-    wt = main_worktree()
+    wt, dirty = main_worktree(), ""
     # another writer updates the ref a moment before the file, so look twice before calling it the user's edit
     for wait in (0, 0.2, 0.5, 1):
         time.sleep(wait)

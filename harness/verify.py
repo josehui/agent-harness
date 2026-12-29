@@ -124,7 +124,7 @@ def run(root: Path, tid: str | None, task: dict | None, check: bool = True, time
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="harness verify", description=__doc__.split("\n")[0])
+    p = argparse.ArgumentParser(prog="harness verify", description=(__doc__ or "").split("\n")[0])
     p.add_argument("id", nargs="?", help="task id (default: from the branch name t/<ID>-...)")
     p.add_argument("--branch", help="branch to take the task id from (CI: the PR's head branch)")
     p.add_argument("--ci", action="store_true", help="only the task's own commands; the gate runs separately")
