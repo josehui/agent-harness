@@ -346,12 +346,12 @@ def test_merge_loop_restarts_dash_when_its_code_changed(
     # PATH = only these tools: a real systemctl on the host must never be reached.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("git", "python3", "grep", "bash"):
+    for tool in ("git", "python3", "grep", "bash", "id"):
         (bin_dir / tool).symlink_to(shutil.which(tool))  # type: ignore[arg-type]
     if state != "absent":
         stub = bin_dir / "systemctl"
         case = f"is-active) [[ {state} == active ]] ;; try-restart) echo boom; exit {restart_rc} ;;"
-        stub.write_text(f'#!/usr/bin/env bash\necho "$2 $*" >> "$CALLS"\ncase "$2" in {case} esac\n')
+        stub.write_text(f'#!/usr/bin/env bash\n[[ -n "${{XDG_RUNTIME_DIR:-}}" ]] || exit 1\necho "$2 $*" >> "$CALLS"\ncase "$2" in {case} esac\n')
         stub.chmod(0o755)
     src = (ROOT / "harness/agents/merge_loop.sh").read_text()
     fn = src[src.index("DASH_PATHS=") : src.index("old_head=")]
@@ -361,6 +361,7 @@ def test_merge_loop_restarts_dash_when_its_code_changed(
     calls_file = tmp_path / "calls"
     env = {**os.environ, **GIT_ENV, "PATH": str(bin_dir), "CALLS": str(calls_file)}
     env.pop("HARNESS_CONFIG", None)
+    env.pop("XDG_RUNTIME_DIR", None)  # cron sets none, and the real systemctl --user fails without it
     r = subprocess.run([str(bin_dir / "bash"), "-c", script], cwd=repo, env=env, capture_output=True, text=True)
     assert r.returncode == 0 and r.stdout.endswith("pass-continues\n"), r.stdout + r.stderr
     seen = calls_file.read_text().splitlines() if calls_file.exists() else []

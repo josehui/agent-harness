@@ -57,6 +57,7 @@ dash_restart() {  # dash_restart <old-sha>: try-restart the dash unit if <old>..
   new=$(git rev-parse HEAD)
   grep -qE "$DASH_PATHS" <<<"$(git diff --name-only "$1" "$new")" || return 0
   command -v systemctl >/dev/null || return 0
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"  # cron has none, and then systemctl --user cannot connect
   unit=$(cd "$REPO_ROOT" && PYTHONPATH=. python3 -c 'from pathlib import Path
 from harness.config import load_runtime_config
 from harness.dash.install import unit_name
