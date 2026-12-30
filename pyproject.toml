@@ -3,6 +3,8 @@ name = "agent-harness"
 dynamic = ["version"]
 description = "Engineering process for agent-built, human-steered repos: bootstrap, task graph, verify, review lanes"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
 

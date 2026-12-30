@@ -54,3 +54,5 @@ merges by policy, plus the dashboard. Start without it.
 - [docs/REFERENCE.md](docs/REFERENCE.md): configuration and the fleet
 
 Develop: `uv sync && bash scripts/check.sh`.
+
+License: [MIT](LICENSE).
