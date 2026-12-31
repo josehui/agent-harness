@@ -31,9 +31,16 @@ def test_defaults(tmp_path: Path) -> None:
         "UTC",
         "work/graph.json",
     )
-    assert (cfg.check.cmd, cfg.check.ci_cmd, cfg.demo.cmd, cfg.loop.interval_minutes) == (
+    assert (
+        cfg.check.cmd,
+        cfg.check.ci_cmd,
+        cfg.check.pre_push_cmd,
+        cfg.demo.cmd,
+        cfg.loop.interval_minutes,
+    ) == (
         "make check",
         "CI=true make check",
+        "make check",
         "",
         5,
     )

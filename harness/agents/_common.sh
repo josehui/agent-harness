@@ -13,10 +13,10 @@ if [[ -n "${HARNESS_CONFIG:-}" && ! -f "$HARNESS_CONFIG" ]]; then
 fi
 hcfg() { "$REPO_ROOT/scripts/harness" config --file "${HARNESS_CONFIG:-$REPO_ROOT/.harness.toml}" --get "$1"; }
 # Every key the loop needs, in one `harness config` call (NUL-separated: a command may span lines).
-PROJECT=""; PROMPTS_REL=""; _root=""; CI_WORKFLOW=""; CHECK_CMD=""; CHECK_CI_CMD=""
-{ for _k in PROJECT PROMPTS_REL _root CI_WORKFLOW CHECK_CMD CHECK_CI_CMD; do IFS= read -r -d '' "$_k"; done; } < <(
+PROJECT=""; PROMPTS_REL=""; _root=""; CI_WORKFLOW=""; CHECK_CMD=""; CHECK_CI_CMD=""; CHECK_PRE_PUSH_CMD=""
+{ for _k in PROJECT PROMPTS_REL _root CI_WORKFLOW CHECK_CMD CHECK_CI_CMD CHECK_PRE_PUSH_CMD; do IFS= read -r -d '' "$_k"; done; } < <(
   "$REPO_ROOT/scripts/harness" config --file "${HARNESS_CONFIG:-$REPO_ROOT/.harness.toml}" --json \
-  | python3 -c "import json,sys;c=json.load(sys.stdin);p,k=c['project'],c['check'];print(p['name'],c['prompts']['dir'],p['paseo_root'],k['workflow'],k['cmd'],k['ci_cmd'],sep='\0',end='\0')"
+  | python3 -c "import json,sys;c=json.load(sys.stdin);p,k=c['project'],c['check'];print(p['name'],c['prompts']['dir'],p['paseo_root'],k['workflow'],k['cmd'],k['ci_cmd'],k['pre_push_cmd'],sep='\0',end='\0')"
 ) || true
 [[ -n "$PROJECT" ]] || _cfg_die "project.name is empty" "set [project] name in ${HARNESS_CONFIG:-$REPO_ROOT/.harness.toml}"
 # PROMPTS_REL: repo-relative, as used in agent prompts

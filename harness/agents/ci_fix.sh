@@ -122,10 +122,10 @@ paseo_launch "$WT" --on "$on" --title "$PROJECT: ${task:-pr$PR} fixer PR #$PR ci
   --cwd "$PASEO_PROJECT_ROOT" --new-workspace worktree --worktree-mode checkout-pr --pr-number "$PR" \
   --label role=fixer --label "task=${task:-pr$PR}" --label "pr=$PR" --env "AGENT_ID=cifix-pr$PR" \
   "You are cifix-pr$PR (role: fixer). The \`ci\` check on PR #$PR (branch $branch) is red: $run
-Read it (gh run view <id> --log-failed; reproduce with: $CHECK_CI_CMD).
+Read it (gh run view <id> --log-failed) and reproduce the step or tests that failed; the whole gate as CI runs it is \`$CHECK_CI_CMD\`.
 Fix the root cause; never weaken, skip or delete tests. Common traps: fixtures not committed, tests needing a
 key or network, main moved (rebase).
-Run \`$CHECK_CI_CMD\` until green, push, comment 'fixed: <summary>' on the PR. Don't merge; don't touch work/graph.json.
+Run what failed and \`$CHECK_PRE_PUSH_CMD\` until green, push, comment 'fixed: <summary>' on the PR. Don't merge; don't touch work/graph.json.
 ${own:+Your failing tests: $own
 }${ign:+Failing on main too (a fix-main agent owns them), ignore: $ign
 }Follow $(prompt_ref builder) quality rules." >/dev/null \

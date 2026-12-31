@@ -817,12 +817,15 @@ def test_dispatch_wip_limit_ignores_other_authors(repo: tuple[Path, dict[str, st
     assert "WIP limit" not in out and "PASEO run" in log, out  # 6 stranger PRs don't stall dispatch
 
 
-# --- check.cmd / check.ci_cmd / check.workflow come from config --------------------------------------
+# --- check.cmd / check.pre_push_cmd / check.workflow come from config --------------------------------------
 
 
 def _custom_check(work: Path, env: dict[str, str], cmd: str) -> None:
     cfg = work.parent / "custom.toml"
-    cfg.write_text(f'[project]\nname = "demo"\n[check]\ncmd = \'{cmd}\'\nci_cmd = "just ci"\nworkflow = "build.yml"\n')
+    cfg.write_text(
+        f'[project]\nname = "demo"\n[check]\ncmd = \'{cmd}\'\nci_cmd = "just ci"\n'
+        'pre_push_cmd = "just pre-push"\nworkflow = "build.yml"\n'
+    )
     env["HARNESS_CONFIG"] = str(cfg)
 
 
@@ -848,7 +851,7 @@ def test_rebase_gate_runs_configured_check_and_optional_init(
     out, log = run(work, env, "t/X-01-a")
     if init_rc:
         assert "rebased cleanly but" in out and "CHECK" not in log, out
-        assert "Then run `just ci` until green" in log and "make check" not in log
+        assert "Then run `just pre-push` until green" in log and "make check" not in log
     else:
         assert "rebased onto main and pushed" in out and "CHECK 1" in log, out
 

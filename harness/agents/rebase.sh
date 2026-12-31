@@ -82,7 +82,7 @@ paseo_launch "$WT" --on "$on" --title "$PROJECT: pr$PR fixer PR #$PR conflict" -
   "You are conflict-pr$PR (role: fixer). PR #$PR (branch $branch) conflicts with main. git fetch; git rebase origin/main.
 Resolve every conflict by intent: keep both sides' changes unless they truly contradict (then main wins and say so in the PR).
 For work/graph.json take main's version, then re-add only the tasks / milestones this branch adds (new ids): never change main's statuses or protected fields. Tasks the branch moved to work/archive/graph-*.json stay out of graph.json.
-Fix anything main renamed or moved that this branch uses. Then run \`$CHECK_CI_CMD\` until green, push with
+Fix anything main renamed or moved that this branch uses. Then run \`$CHECK_PRE_PUSH_CMD\` until green, push with
 --force-with-lease, and comment 'rebased: <summary of what you resolved>' on the PR. Do not merge. Follow $(prompt_ref builder) quality rules." >/dev/null \
   && gh pr comment "$PR" --body "Merge conflict with main: started a conflict fixer. $marker" >/dev/null \
   && log "rebase: PR #$PR conflict fixer started"

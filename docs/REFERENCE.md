@@ -11,7 +11,8 @@ except `init`, `upgrade` and `install-skill`, so your version and CI's never dis
 | `project.task_id_regex` | `^t/([A-Z][A-Z0-9]*-[0-9A-Za-z]+)` | branch name to task id |
 | `project.graph_file` | `work/graph.json` | |
 | `check.cmd` | detected | the gate |
-| `check.ci_cmd` | `CI=true <cmd>` | the gate as CI and fleet fixers run it |
+| `check.ci_cmd` | `CI=true <cmd>` | the gate as CI runs it |
+| `check.pre_push_cmd` | `check.cmd` | what the fleet tells a fixer to pass before each push; set it when CI on a PR runs less than the full gate |
 | `check.workflow` | `harness.yml` | workflow whose job `ci` means green or red |
 | `demo.cmd` | empty | optional end-to-end demo |
 | `prompts.dir` | `agents/prompts` | `<role>.md` here replaces a built-in prompt |

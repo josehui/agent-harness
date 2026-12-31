@@ -678,6 +678,82 @@ def test_needs_director_dropped_from_closed_prs(repo: tuple[Path, dict[str, str]
     ]
 
 
+# --- drafts: CHANGES gets its fixer, nothing else happens ---------------------------------
+
+CHANGES = {"id": "c1", "body": "CHANGES: fix it", "createdAt": "2026-01-14T12:00:00Z"}
+
+
+@pytest.mark.parametrize("ci", ["green", "red"])
+@pytest.mark.parametrize("builder", ["none", "idle", "running"])
+def test_draft_with_changes_goes_to_fix(repo: tuple[Path, dict[str, str]], ci: str, builder: str) -> None:
+    work, env = repo
+    director_pr(work, env, [CHANGES], ci, isDraft=True, mergeable="CONFLICTING")
+    if builder != "none":
+        env["FAKE_LABEL_LS"] = json.dumps([{"id": "b1", "status": builder, "name": "demo: X-02 builder"}])
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "→ fix (draft, reviewer requested changes)" in out, out
+    assert calls.count("PASEO run") == (builder == "none"), calls
+    assert calls.count("PASEO send b1") == (builder == "idle"), calls
+    actions = gh_read(env, "actions")
+    assert "pr merge" not in actions and "update-branch" not in actions
+    if builder == "running":
+        assert "fix-dispatched" not in actions  # not relayed yet: the next pass tries again
+        return
+    assert "gh pr ready 9" in calls and "unless the PR body says what it is waiting for" in calls
+    assert "`make check` and the tests of the behaviour" in calls and "only if the review itself asks for it" in calls
+    assert "fix-dispatched c1" in actions
+    relayed = {"body": "<!-- demo:fix-dispatched c1 -->", "createdAt": "2026-01-14T12:01:00Z"}
+    gh(env, "pr_view.json", json.loads(gh_read(env, "pr_view.json")) | {"comments": [CHANGES, relayed]})
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "already dispatched" in out and "PASEO run" not in calls and "PASEO send" not in calls, out
+
+
+def test_relay_for_a_ready_pr_does_not_mention_drafts(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    director_pr(work, env, [CHANGES])
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "PASEO run" in calls and "draft" not in out + calls, out
+
+
+@pytest.mark.parametrize(
+    ("ci", "comments"),
+    [
+        ("green", []),
+        ("green", [{"body": "APPROVE ok", "createdAt": "2026-01-14T11:00:00Z"}]),
+        ("green", [{**CHANGES, "createdAt": "2026-01-14T09:00:00Z"}]),  # answered by a later push
+        ("pending", [CHANGES]),
+    ],
+)
+@pytest.mark.parametrize("mergeable", ["MERGEABLE", "CONFLICTING"])
+def test_other_drafts_wait(repo: tuple[Path, dict[str, str]], ci: str, comments: list[dict], mergeable: str) -> None:
+    work, env = repo
+    director_pr(work, env, comments, ci, isDraft=True, mergeable=mergeable)
+    stub = 'import json; print(json.dumps({"lane": "auto", "reasons": []}))\n'  # the lane that merges alone
+    (work / "scripts" / "merge_policy.py").write_text(stub)
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "→ wait (draft)" in out, out
+    assert "PASEO run" not in calls and "PASEO send" not in calls and not gh_read(env, "actions"), calls
+
+
+def test_fixers_are_asked_for_the_pre_push_command(repo: tuple[Path, dict[str, str]]) -> None:
+    """A full gate can take hours; CI runs on the pushed head anyway."""
+    work, env = repo
+    cfg = work.parent / "custom.toml"
+    cfg.write_text(
+        '[project]\nname = "demo"\n[check]\ncmd = "just check"\nci_cmd = "just ci"\npre_push_cmd = "just quick"\n'
+    )
+    env["HARNESS_CONFIG"] = str(cfg)
+    director_pr(work, env, [CHANGES])
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "make sure `just quick` and the tests" in calls and "`just check`" not in calls, out
+    pr_view(env, "FAILURE")
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "Run what failed and `just quick` until green" in calls, out
+    push_contract(work, "CONTRACT APPROVED")
+    _, out, calls = run(work, {**env, "HARNESS_ORPHAN_GRACE_MIN": "0"}, "orphans.sh")
+    assert "`just quick` green; open the PR" in calls and "just ci" not in calls, out
+
+
 # --- no fixer for failures inherited from a red main ------------------------------------------
 
 A, B = "tests/unit/test_a.py::test_a", "tests/unit/test_b.py::test_b"

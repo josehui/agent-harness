@@ -12,6 +12,7 @@
 #   lane=agent -> merge only if the latest reviewer comment starts with APPROVE (and was
 #                 posted after the last commit), or the Director added the fast-lane label
 #   lane=director -> never; the Director merges by hand
+#   draft -> never merged, rebased or reviewed; a reviewer's CHANGES on it still goes to fix_feedback.sh
 #   Director relax switch (~/.<project>/state/director-relax.json, dashboard): scoped director rules count as
 #   lane=agent until it expires (never money-path / harness-guards / T0). Such a PR needs APPROVE (fast-lane
 #   does not count) and is merged with label merged-relaxed + a PR comment, for the Director to review later.
@@ -180,7 +181,9 @@ for PR in $PRS; do
   fi
 
   decision="wait"; note=""
-  if [[ "$draft" == "true" ]]; then note="draft"
+  if [[ "$draft" == "true" ]]; then
+    note="draft"
+    if [[ "$verdict" == CHANGES* && "$ci" != pending ]]; then decision="fix"; note="draft, reviewer requested changes"; fi
   elif [[ "$mergeable" == "CONFLICTING" ]]; then decision="rebase"; note="merge conflict"
   elif [[ "$ci" == "red" ]] && jq -e '[.statusCheckRollup[] | select((.name // .context) == "ci")
           | (.conclusion // .state // "")] | last | test("FAILURE|ERROR|TIMED_OUT|CANCELLED")' <<<"$info" >/dev/null; then

@@ -13,7 +13,7 @@ PR="${1:?PR number required}"
 DRY=0; [[ "${2:-}" == "--dry-run" ]] && DRY=1
 MAX_ROUNDS=$(python3 -c "import tomllib;print(tomllib.load(open('config/merge_policy.toml','rb')).get('review',{}).get('max_rounds',3))" 2>/dev/null || echo 3)
 
-info=$(gh pr view "$PR" --json headRefName,comments,author)
+info=$(gh pr view "$PR" --json headRefName,comments,author,isDraft)
 only_mine "$(jq -r .author.login <<<"$info")" || { log "PR #$PR: not by the repo owner; no fixer"; exit 0; }
 branch=$(jq -r .headRefName <<<"$info")
 verdict_json=$(jq -c '[.comments[] | select(.body | test("^(APPROVE|CHANGES:)"))] | last // {}' <<<"$info")
@@ -57,10 +57,14 @@ fi
 agent=$(jq -r '[.[] | select(.status != "closed" and .status != "error")] | first // empty | "\(.id)\t\(.host // "")"' <<<"$builders")
 agent_id="${agent%%$'\t'*}"; agent_host="${agent#*$'\t'}"
 
+ready=""
+[[ "$(jq -r .isDraft <<<"$info")" == true ]] && ready="
+The PR is a draft: when you are finished, mark it ready (\`gh pr ready $PR\`), unless the PR body says what it is waiting for."
+
 prompt="Reviewer requested changes on PR #$PR (round $rounds of max $MAX_ROUNDS):
 $verdict_body
 
-Address every item, make sure \`$CHECK_CMD\` and \`$CHECK_CI_CMD\` pass, then commit and push to branch $branch. Do not close or recreate the PR."
+Address every item, make sure \`$CHECK_PRE_PUSH_CMD\` and the tests of the behaviour you changed pass, then commit and push to branch $branch. Run the full gate (\`$CHECK_CI_CMD\`) only if the review itself asks for it. Do not close or recreate the PR.$ready"
 
 if (( DRY )); then log "PR #$PR: would relay round $rounds to ${agent_id:-a new fixer}"; exit 0; fi
 
