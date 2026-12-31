@@ -54,7 +54,7 @@ skip_review_label = "fast-lane"   # only you apply it; it never lifts a director
 [review]
 max_rounds = 3
 
-# --- Fleet: read by scripts/agents/merge_loop.sh (cron) and dispatch.sh ---------------------------------
+# --- Loop: read by `harness loop` ------------------------------------------------------------------------
 [global]
 automerge_enabled = false     # turn on once you trust the reviewer's verdicts on this repo
 freeze = false

@@ -21,7 +21,7 @@ Read on 2026-12-27. "Changed" means it differs from the 2025-style process this 
 | Agents marked work done without running it; make that structurally impossible | [Anthropic, demo repo][cwc] | **Changed.** `finish` refuses without passing evidence |
 | Prefer end-to-end, property and old-versus-new tests | [Anthropic, Nov][verify] | In the planner prompt |
 | 27 of 37 builds that passed the agent's own tests failed a hidden answer key. Asked to check edge cases, agents claimed 8x more than they did | [Google Cloud, Dec][google] | **Changed.** The planner writes `verify`; the reviewer breaks the key line to see a test fail |
-| Same-model second reviewers rubber-stamp; mixing model families helped | [Google Cloud, Dec][google] | One reviewer. The fleet template suggests a different model |
+| Same-model second reviewers rubber-stamp; mixing model families helped | [Google Cloud, Dec][google] | One reviewer. The loop's template suggests a different model |
 | Independent review: 0.71 against 0.66 correctness, for 2.5x the cost (7 tasks, so weak evidence) | [Warp, Dec][warp] | Review follows risk; the `auto` lane skips it |
 | One PR went through 50+ rounds. Fix: cap at three, review only the new diff, tag severity, name the class of bug | [Anthropic, Oct][review] | **Changed.** All four in the reviewer prompt. Before: five rounds |
 | Risk comes from the change, not the author. Simple descriptions beat a complex decision tree | [Anthropic, Dec][prs] | Kept: lanes from the diff |

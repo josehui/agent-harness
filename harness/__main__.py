@@ -20,6 +20,13 @@ COMMANDS: dict[str, tuple[str, str, list[str], str]] = {
     "init": ("harness.init", "main", [], "add the harness to a new or existing repo"),
     "upgrade": ("harness.init", "upgrade_main", [], "refresh a repo's pinned harness to this version"),
     "install-skill": ("harness.init", "skill_main", [], "install the `harness` skill for your agents"),
+    "setup": ("harness.setup", "main", [], "install what the loop needs, choose your agent, check that it answers"),
+    "loop": (
+        "harness.loop",
+        "main",
+        [],
+        "start | stop | status | once | run: builders, reviews and merges by themselves",
+    ),
     "doctor": ("harness.doctor", "main", [], "is this repo ready for unattended agents?"),
     "status": ("harness.tasks", "main", ["status"], "CI, milestones, work in flight, next tasks"),
     "add": ("harness.tasks", "main", ["add"], "add one task to the graph"),
@@ -37,7 +44,8 @@ COMMANDS: dict[str, tuple[str, str, list[str], str]] = {
     "policy": ("harness.policy", "main", [], "classify / explain with --policy"),
     "ci-status": ("harness.ci_status", "main", [], "reduce a PR status rollup to green | pending | red"),
     "docs-check": ("harness.docs_check", "main", [], "AGENTS.md size and relative links"),
-    "dash": ("harness.dash", "main", [], "fleet: live dashboard"),
+    "dash": ("harness.dash", "main", [], "live dashboard of the loop"),
+    "runner": ("harness.runner", "main", [], "built-in agent runner (what the loop calls when Paseo is not used)"),
 }
 OUTSIDE_A_REPO = ("init", "upgrade", "install-skill")
 
@@ -98,7 +106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ModuleNotFoundError as err:
         if err.name != module:
             raise
-        print(f"ERROR harness: '{argv[0]}' is not installed here\n  hint: harness upgrade --fleet", file=sys.stderr)
+        print(f"ERROR harness: '{argv[0]}' is not installed here\n  hint: harness upgrade", file=sys.stderr)
         return 2
     return getattr(mod, func)([*front, *argv[1:]])
 

@@ -23,3 +23,9 @@ def demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("HARNESS_CONFIG", raising=False)
     return ROOT
+
+
+@pytest.fixture(autouse=True)
+def paseo_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In-process code reads this repo's own settings, which use the built-in runner; most tests fake `paseo`."""
+    monkeypatch.setenv("HARNESS_PASEO_PROJECT_ROOT", "/nonexistent")

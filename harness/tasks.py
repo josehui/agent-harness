@@ -94,7 +94,7 @@ def branch_of(tid: str) -> tuple[str, str, str] | None:
 
 
 def sync() -> list[str]:
-    """Mark tasks done whose recorded PR was merged. The fleet loop does this too; a solo repo has no loop."""
+    """Mark tasks done whose recorded PR was merged. The loop does this too, while it runs."""
     if not on_github():
         return []
     g, _ = graph.main_graph()
@@ -170,6 +170,12 @@ def cmd_status(_a: argparse.Namespace) -> int:
             extra = f" PR #{t['pr']}" if t.get("pr") else ""
             note = f" | {t['notes']}" if t.get("notes") and t["status"] in ("blocked", "needs-human") else ""
             print(f"{t['status']:<11} {t['id']} [{t['tier']}] {t['title']} ({t.get('claimed_by') or '-'}){extra}{note}")
+    if on_github():  # what the loop has parked for the Director
+        r = gh(
+            "pr", "list", "--label", "needs-director", "--json", "number,title", "-q", '.[] | "#\\(.number) \\(.title)"'
+        )
+        for line in r.stdout.splitlines() if r.returncode == 0 else []:
+            print(f"needs you   PR {line}")
     nxt = graph.ready(every)
     for t in nxt[:3]:
         print(f"ready       {t['id']} [{t['tier']}] {t['title']}")

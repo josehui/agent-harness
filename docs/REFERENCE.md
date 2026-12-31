@@ -7,16 +7,20 @@ except `init`, `upgrade` and `install-skill`, so your version and CI's never dis
 | Key | Default | Meaning |
 |---|---|---|
 | `project.name` | directory name | titles, state directory `~/.<name>/`, cron tags |
-| `project.main_branch` | detected | the fleet needs `main` |
+| `project.main_branch` | detected | the loop needs `main` |
 | `project.task_id_regex` | `^t/([A-Z][A-Z0-9]*-[0-9A-Za-z]+)` | branch name to task id |
 | `project.graph_file` | `work/graph.json` | |
 | `check.cmd` | detected | the gate |
-| `check.ci_cmd` | `CI=true <cmd>` | the gate as CI and fleet fixers run it |
+| `check.ci_cmd` | `CI=true <cmd>` | the gate as CI and the loop's fixers run it |
 | `check.workflow` | `harness.yml` | workflow whose job `ci` means green or red |
 | `demo.cmd` | empty | optional end-to-end demo |
 | `prompts.dir` | `agents/prompts` | `<role>.md` here replaces a built-in prompt |
 | `policy.file` | `config/merge_policy.toml` | |
-| `project.paseo_root`, `project.timezone`, `agents.*`, `loop.*`, `dashboard.*` | see `harness/config.py` | fleet |
+| `agents.runner` | `auto` | who runs the agents: `local` (built in), `paseo`, or `auto`: Paseo when `project.paseo_root` is set |
+| `agents.commands` | | table of agent CLIs for the built-in runner, see below |
+| `agents.timeout_minutes` | `240` | the built-in runner stops an agent after this; `0` = never |
+| `project.paseo_root` | | the checkout registered in Paseo |
+| `project.timezone`, `agents.*`, `dashboard.*` | see `harness/config.py` | loop and dashboard |
 
 `HARNESS_CONFIG=<file>` points elsewhere. Unknown keys warn, wrong types fail.
 
@@ -36,11 +40,32 @@ reviewer and not run. `harness graph archive <M> --apply` moves a finished miles
 scripts and the marked section of AGENTS.md. It leaves your config, prompts, workflow, REVIEW.md and gate alone, and lists
 templates you lack. Do not edit `harness/` inside a project: the next upgrade replaces it. Change it here.
 
-## Fleet
-Needs `paseo`, `gh`, `jq`, `flock`, a GitHub remote and cron. After `--fleet`:
-1. Set `project.paseo_root` and the `[agents]` providers.
-2. `scripts/agents/dispatch.sh --dry-run`, then `scripts/agents/merge_loop.sh --install` for the cron entry.
-3. `automerge_enabled` starts as `false`: the loop reviews and reports, you merge. Turn it on when you agree with its verdicts.
+## The loop
+`harness loop start | stop | status | once | run`. It works in its own clone, `~/.<name>/loop/`, which follows main, so your
+checkout is never touched; settings count once they are on main. Slots, tiers, merge hours and `automerge_enabled` are in
+`config/merge_policy.toml`. Log: `~/.<name>/logs/merge_loop.log`.
+
+The loop starts T1 to T3 tasks by itself. A T0 task waits for you: `scripts/agents/dispatch.sh --task <ID>`.
 
 Pause without a commit: `touch ~/.<name>/state/pause-dispatch` or `pause-automerge`; remove the file to resume.
-The dashboard is described in [DASHBOARD.md](DASHBOARD.md).
+
+Cron does not read your shell profile. An agent that logs in with an environment variable (`ANTHROPIC_API_KEY`) needs it in
+the crontab, or use `harness loop run` from a shell that has it.
+
+## Agents
+`builder_provider`, `reviewer_provider` and `planner_provider` in `config/merge_policy.toml` are `"<agent>"` or
+`"<agent>/<model>"`. Known: `claude`, `codex`, `opencode`, `omp`. Any other CLI, or other flags for these, in `.harness.toml`:
+
+```toml
+[agents.commands]
+mycli = "mycli --yes --model {model} {prompt}"
+```
+`{prompt}` is required. `{model}` and `{effort}` are optional; when empty, the word and the flag before it are left out. The
+command has to finish by itself and must not ask for permission.
+
+**Built-in runner.** One background process and one git worktree per agent, in `~/.<name>/agents/`, with the output in
+`<id>.log`. It takes no messages: when a review comes back, a new agent continues on the branch.
+**Paseo.** `harness setup --runner paseo`. Sessions stay open for messages, questions for you arrive in one "Director inbox"
+chat, and `[[agents.host]]` in the merge policy spreads agents over machines.
+
+The dashboard (`harness dash`) is described in [DASHBOARD.md](DASHBOARD.md).

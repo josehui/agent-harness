@@ -4,14 +4,14 @@ The tool that sets up and runs an agent-built, human-steered repo. It is copied 
 whatever lands here ends up judging other people's changes.
 
 What you cannot see in the code:
-- **Core and fleet.** `harness/agents/`, `harness/dash/` and `perf_nightly.py` are the optional Paseo fleet. Core modules
-  do not import them: a lean repo does not have the files.
+- **The loop talks to agents through one command line**, that of `paseo`. `harness/runner.py` answers the same arguments
+  without Paseo. A new option in a launcher has to work in both.
 - **Standard library only**, because a repo's pinned copy runs before anything is installed there.
 - **Two checkouts in CI.** The base branch's copy runs inside the PR's checkout. `graph.ROOT` is where the code lives,
   `verify.work_root()` is where the change lives. Mixing them up lets a PR judge itself.
 - **`mutate_main` is the only way to write graph state.** It never touches the caller's branch or files.
 - Tests drive the real CLI in throwaway repos with fake `gh` and `paseo`. Nothing in the suite may reach the network.
-- `skills/launch-and-watch` is for the machine that runs Paseo; `harness/skill/SKILL.md` ships with the tool.
+- `skills/launch-and-watch` is for a machine that runs Paseo; `harness/skill/SKILL.md` ships with the tool.
 
 <!-- harness:begin -->
 ## How work happens here

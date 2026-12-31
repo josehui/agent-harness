@@ -62,7 +62,7 @@ ol.steps pre { margin-top: 7px; padding: 11px 18px; font-size: 18px; }
 
 <section class="divider">
   <h1>agent-harness</h1>
-  <p>Agents build your project. You decide what gets built and what gets merged.</p>
+  <p>A loop of agents builds your project. You decide what gets built and what gets merged.</p>
   <p style="font-size:22px">Getting started, for new and existing repos</p>
 </section>
 
@@ -73,7 +73,7 @@ ol.steps pre { margin-top: 7px; padding: 11px 18px; font-size: 18px; }
     <div class="box"><h3>It marks its own work</h3><p>The agent that wrote the code also tells you it works, sometimes without running it.</p></div>
     <div class="box"><h3>You become the bottleneck</h3><p>Reading every change with equal care doesn’t scale. Reading none is a gamble.</p></div>
   </div>
-  <p style="margin-top:36px;font-size:27px;max-width:1060px">The harness adds three things to a repo: a <b>task list</b> that outlives sessions, <b>proof</b> before hand-over, and <b>rules</b> for which changes need you.</p>
+  <p style="margin-top:36px;font-size:27px;max-width:1060px">The harness adds four things: a <b>task list</b> that outlives sessions, <b>proof</b> before hand-over, <b>rules</b> for which changes need you, and a <b>loop</b> that keeps the work moving.</p>
 </section>
 
 <section>
@@ -83,7 +83,7 @@ ol.steps pre { margin-top: 7px; padding: 11px 18px; font-size: 18px; }
     <div class="box"><h3 class="agent">Agents</h3><p>Turn your goal into small tasks.</p><p>Build one task at a time, on its own branch.</p><p>Review work that another session wrote.</p></div>
     <div class="box"><h3 class="check">The repo</h3><p>Holds the tasks, the rules and the checks.</p><p>Runs the checks from <code>main</code>, so a change can’t loosen the rules it is judged by.</p></div>
   </div>
-  <p class="foot">It is a command, <code>harness</code>, plus a few files in your repo. It works with any agent that can run a shell command.</p>
+  <p class="foot">It works with Claude Code, Codex, OpenCode, omp, or any agent command that takes a prompt.</p>
 </section>
 
 <section>
@@ -97,6 +97,19 @@ ol.steps pre { margin-top: 7px; padding: 11px 18px; font-size: 18px; }
     <div><span class="you">By risk</span><b>Merge</b>Checks alone, a reviewer, or you</div>
   </div>
   <p class="foot">Small tasks matter most here. One task is one branch and one PR, so a bad result is cheap to throw away.</p>
+</section>
+
+<section>
+  <h2>The loop takes the steps, so you don’t have to</h2>
+  <table>
+    <tr><th style="width:520px">Every five minutes it looks for</th><th>and then</th></tr>
+    <tr><td>A ready task and a free slot</td><td>Starts a <b class="agent">builder</b> in its own copy of the repo</td></tr>
+    <tr><td>A PR nobody has reviewed</td><td>Starts a <b class="agent">reviewer</b> in a fresh session</td></tr>
+    <tr><td>Review findings, failed CI, a conflict</td><td>Sends them to an agent to fix</td></tr>
+    <tr><td>An approved PR your rules allow</td><td><b class="check">Merges</b> it, once you switch that on</td></tr>
+    <tr><td>Anything only you can decide</td><td>Leaves it for <b class="you">you</b> in <code>harness status</code></td></tr>
+  </table>
+  <p class="foot">The loop is a plain script, not an agent, so it can’t be talked out of a rule. Without it every step still exists, but you have to start each one.</p>
 </section>
 
 <section>
@@ -144,35 +157,56 @@ verify M0-01: 2/2 passed at d03407d</pre>
 
 <section>
   <h2>Install once per machine</h2>
-<pre><b>uv tool install git+https://github.com/josehui/agent-harness
+<pre><i># only if you do not have uv yet</i>
+<b>curl -LsSf https://astral.sh/uv/install.sh | sh</b>
+
+<b>uv tool install git+https://github.com/josehui/agent-harness
 harness install-skill</b></pre>
   <div class="cols" style="margin-top:30px">
-    <div><h3>You need</h3><p>git, bash, Python 3.11 or newer, and <code>uv</code>.</p><p>For pull requests and CI: a GitHub repo and the <code>gh</code> command, logged in.</p></div>
-    <div><h3>The skill is optional</h3><p>It teaches Claude Code, OpenCode, Codex and omp to use the harness, so you can say “pick up the next task” in plain words.</p></div>
+    <div><h3>You need</h3><p>git, Python 3.11 or newer, a GitHub account, and a login for one coding agent.</p><p>The loop runs on Linux or WSL.</p></div>
+    <div><h3>The rest is installed for you</h3><p><code>harness setup</code>, in the next step, finds what is missing, shows you the commands and asks before it runs them.</p></div>
   </div>
-  <p class="foot">No GitHub? It still works. <code>harness land</code> takes the place of the pull request.</p>
+  <p class="foot">The skill teaches your agent to use the harness, so you can say “add a task” in plain words.</p>
 </section>
 
 <section>
   <h2>Path A: a new project</h2>
   <ol class="steps">
-    <li><div>Create it. You get a git repo with its first commit.<pre>harness init ~/src/acme &amp;&amp; cd ~/src/acme</pre></div></li>
-    <li><div>Put it on GitHub, if you want PRs and CI.<pre>gh repo create acme --private --source . --push</pre></div></li>
+    <li><div>Create it, then let setup install the tools and check your agent.<pre>harness init ~/src/acme &amp;&amp; cd ~/src/acme
+harness setup
+git commit -am "chore: choose agent"</pre></div></li>
+    <li><div>Put it on GitHub.<pre>gh repo create acme --private --source . --push</pre></div></li>
     <li><div>Open your agent in the folder and tell it what you’re making:<pre>Follow `scripts/harness prompt initializer`.
 This project is a booking page for a small climbing gym.</pre></div></li>
-    <li><div>Answer its questions, then read the first milestone it proposes. Approve or change that plan before anything gets built.</div></li>
+    <li><div>Approve or change the plan it proposes, then start the loop.<pre>harness loop start</pre></div></li>
   </ol>
 </section>
 
 <section>
   <h2>Path B: a project you already have</h2>
   <ol class="steps">
-    <li><div>Add the harness. It never replaces a file. It adds a section to <code>AGENTS.md</code> and lines to <code>.gitignore</code>.<pre>cd ~/src/thing &amp;&amp; harness init .</pre></div></li>
-    <li><div>Check that it found the right test command, then commit to your main branch.<pre>cat .harness.toml scripts/check.sh
-git add -A &amp;&amp; git commit -m "chore: add agent harness"</pre></div></li>
-    <li><div>See what is missing with <code>scripts/harness doctor</code>, then tell your agent:<pre>Follow `scripts/harness prompt initializer`. This is an existing project.</pre></div></li>
-    <li><div>Start with one small, real task. Leave your backlog where it is until that works.</div></li>
+    <li><div>Add the harness. It never replaces a file, and finds your test command.<pre>cd ~/src/thing &amp;&amp; harness init . &amp;&amp; harness setup</pre></div></li>
+    <li><div>Check what it found, then commit and push to main.<pre>cat .harness.toml scripts/check.sh
+git add -A &amp;&amp; git commit -m "chore: add agent harness" &amp;&amp; git push</pre></div></li>
+    <li><div>See what is missing with <code>harness doctor</code>, then tell your agent:<pre>Follow `scripts/harness prompt initializer`. This is an existing project.</pre></div></li>
+    <li><div>Add one small, real task and start the loop. Leave your backlog where it is until that works.<pre>harness loop start</pre></div></li>
   </ol>
+</section>
+
+<section>
+  <h2><code>setup</code> works with the agent you have</h2>
+  <div class="cols" style="align-items:start">
+<pre style="font-size:20px"><i>$</i> <b>harness setup --agent codex</b>
+To install:
+  sudo apt-get install -y gh jq
+  npm install -g --prefix ~/.local @openai/codex
+Run these? [y/N]</pre>
+    <div>
+      <h3>Any agent</h3><p><code>claude</code>, <code>codex</code>, <code>opencode</code> and <code>omp</code> work as they are. Add any other command in <code>.harness.toml</code>.</p>
+      <h3 style="margin-top:22px">Mix them</h3><p>A reviewer from another model family sees different bugs. Set it per role in <code>config/merge_policy.toml</code>.</p>
+    </div>
+  </div>
+  <p class="foot"><b>Paseo is optional.</b> The built-in runner needs nothing extra. <code>harness setup --runner paseo</code> adds an app where you watch and answer agents, and lets you use several machines.</p>
 </section>
 
 <section>
@@ -198,17 +232,28 @@ doctor: 0 errors, 4 warnings</pre>
 </section>
 
 <section>
+  <h2>Before you start the loop</h2>
+  <div class="cols">
+    <div class="box"><h3>It spends your quota</h3><p>Agents start by themselves. By default at most two builders and two reviewers run at once.</p></div>
+    <div class="box"><h3>Agents don’t ask permission</h3><p>They run commands as you. Use a machine or user account with nothing private on it.</p></div>
+    <div class="box"><h3>Merging starts switched off</h3><p>The loop builds and reviews, and you merge. Set <code>automerge_enabled</code> once you agree with its verdicts.</p></div>
+    <div class="box"><h3>Stopping is one command</h3><p><code>harness loop stop</code>. Agents that are already running finish their work.</p></div>
+  </div>
+  <p class="foot"><code>harness loop status</code> shows what it did last, which agents run, and where their logs are.</p>
+</section>
+
+<section>
   <h2>A normal day</h2>
   <table>
     <tr><th style="width:440px">You want to</th><th>Tell your agent, or run</th></tr>
-    <tr><td>See where things stand</td><td><code>harness status</code></td></tr>
-    <tr><td>Get the next task built</td><td>“Pick up the next task”</td></tr>
+    <tr><td>See what waits for you</td><td><code>harness status</code></td></tr>
     <tr><td>Ask for something new</td><td>“Add a task: export orders as CSV”</td></tr>
     <tr><td>Plan a bigger piece</td><td>“Follow <code>scripts/harness prompt planner</code> for …”</td></tr>
-    <tr><td>Get a change reviewed</td><td>In a <b>new</b> session: “Follow <code>scripts/harness prompt reviewer</code> for M0-04”</td></tr>
-    <tr><td>Continue interrupted work</td><td><code>harness start M0-04 --resume</code></td></tr>
-    <tr><td>Mark merged tasks as done</td><td><code>harness sync</code></td></tr>
+    <tr><td>Approve a risky PR</td><td>Read it, add the label <code>director-approved</code>, merge</td></tr>
+    <tr><td>See what the loop is doing</td><td><code>harness loop status</code></td></tr>
+    <tr><td>Build a task together</td><td>“Pick up task M0-04”</td></tr>
   </table>
+  <p class="foot">The loop picks up ready tasks by itself. Your part is good tasks and the decisions it leaves for you.</p>
 </section>
 
 <section>
@@ -223,23 +268,13 @@ doctor: 0 errors, 4 warnings</pre>
 </section>
 
 <section>
-  <h2>Later: let it run by itself</h2>
-<pre><b>harness upgrade --fleet</b></pre>
-  <div class="cols" style="margin-top:28px">
-    <div><p>This adds a loop that starts builders and reviewers, and a dashboard that shows what waits for you.</p><p>It needs Paseo, <code>gh</code>, <code>jq</code>, <code>flock</code>, cron and a GitHub remote.</p></div>
-    <div><p>Automatic merging starts switched off. The loop reviews and reports, and you merge. Turn it on once you agree with its verdicts.</p></div>
-  </div>
-  <p class="foot">Do a handful of tasks by hand first. You’ll learn which of your checks are too weak while it is still cheap.</p>
-</section>
-
-<section>
   <h2>Your first hour</h2>
   <ol class="steps" style="font-size:27px">
-    <li><div>Install the command and the skill.</div></li>
-    <li><div>Run <code>harness init</code> on one repo.</div></li>
+    <li><div>Install the command, then <code>harness init</code> and <code>harness setup</code> in one repo.</div></li>
     <li><div>Let an agent follow the initializer prompt.</div></li>
     <li><div>List the paths that can’t be undone.</div></li>
-    <li><div>Take one small task all the way to merged.</div></li>
+    <li><div>Add one small task and run <code>harness loop start</code>.</div></li>
+    <li><div>Read the PR it opens, and merge it.</div></li>
   </ol>
   <p class="foot" style="font-size:24px"><b>github.com/josehui/agent-harness</b><br>README for the commands, <code>docs/PROCESS.md</code> for how it works, <code>docs/REFERENCE.md</code> for settings. If something gets in your way, <code>harness report "…"</code> writes it down.</p>
 </section>
