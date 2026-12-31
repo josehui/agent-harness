@@ -49,6 +49,7 @@ on the result, and commits only if they pass.
 merges by policy, plus the dashboard. Start without it.
 
 ## Read more
+- [Getting started slides](docs/slides/onboarding.pdf): a walkthrough for new users (source: `docs/slides/onboarding.html`)
 - [docs/PROCESS.md](docs/PROCESS.md): how the process works, and guarding `main`
 - [docs/RESEARCH.md](docs/RESEARCH.md): what the labs published in 2026 and what changed here because of it
 - [docs/REFERENCE.md](docs/REFERENCE.md): configuration and the fleet
