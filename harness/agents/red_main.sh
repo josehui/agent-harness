@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Brake: if main CI is red and the head commit was an auto-merge, revert it via a PR
 # (lane director, so it can't loop), freeze auto-merge, and tell the Director.
+# A fix/main-* PR is never reverted: main was red before it, and its own run may still be going.
 # Run from the same schedule as automerge.sh, before it.
 # Usage: scripts/agents/red_main.sh [--dry-run]
 source "$(dirname "$0")/_common.sh"
@@ -15,9 +16,10 @@ git fetch -q origin main
 head=$(git rev-parse origin/main)
 pr=$(gh api "repos/{owner}/{repo}/commits/$head/pulls" --jq '.[0].number // empty' 2>/dev/null || true)
 auto=""
-[[ -n "$pr" ]] && auto=$(gh pr view "$pr" --json labels -q '[.labels[].name] | index("automerged") != null')
+[[ -n "$pr" ]] && auto=$(gh pr view "$pr" --json labels,headRefName \
+  -q '([.labels[].name] | index("automerged") != null) and (.headRefName | startswith("fix/main-") | not)')
 if [[ "$auto" != "true" ]]; then
-  log "red-main: main is red but HEAD ${head:0:7} was not an auto-merge — fix-main agent handles it (dispatch.sh)"
+  log "red-main: main is red but HEAD ${head:0:7} was not an auto-merge (or is a fix-main PR) — fix-main agent handles it (dispatch.sh)"
   exit 0
 fi
 
