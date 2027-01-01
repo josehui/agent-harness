@@ -35,14 +35,29 @@ Read on 2026-12-27. "Changed" means it differs from the 2025-style process this 
 | Shared state and general tools beat prescribed coordination | [Anthropic, Dec][unhobble] | Kept: a graph in git and a CLI, no agent-to-agent protocol |
 
 ## Considered, not built
-- **Evals of the harness itself.** Everyone recommends them. They need 10 to 20 finished tasks from real repos to be worth
-  anything, and Google advises starting only once you use the tool daily. A project's own history is the obvious source.
 - **Mutation testing in CI.** Google saw 14% fewer test gaps. The tools are language-specific; the reviewer does a manual
   version. Add it per project for T0 code.
 - **Observe-before-enforce modes for gates.** Right for a team. Alone, you notice a bad gate the same day.
 - **Sandbox and network limits.** The strongest protection for unattended work, but it belongs to the machine and not the
   repo. Do set it up; see [Anthropic, Dec][rethink].
 - **A Stop hook that runs the checks.** Only works in Claude Code. `finish` and CI cover every agent.
+
+## Measuring our own prompts
+Everyone recommends evals of the harness itself; they need 10 to 20 finished tasks from real repos to be worth anything.
+`evals/run.py` runs a builder on tasks from this repo's history, in a container without the finished work, and judges the
+branch it pushes with a check the original builder did not write. Pilot, January 2027: three tasks, the current builder
+prompt, two identical runs each.
+
+| Task | Passed | Tokens (run 1, run 2) | Minutes |
+|---|---|---|---|
+| draft-changes | 2 of 2 | 0.33 M, 0.48 M | 6, 6 |
+| reap-backup | 2 of 2 | 0.87 M, 1.14 M | 10, 9 |
+| rebase-busy-host | 2 of 2 | 0.62 M, 0.58 M | 8, 8 |
+
+- All six passed and were handed over, so these tasks cannot show that one prompt is better. Harder ones are needed first:
+  work whose first version got `CHANGES`, with the finding in the check.
+- The same setup used up to 45% more tokens the second time. Two runs cannot show a smaller difference in cost.
+- Tokens are input and output together, as the agent reports them, with no discount for cached input.
 
 ## How far to trust this
 Most of it is vendors describing their own setup. The cost figures come from a toy support-desk benchmark, Google's from
