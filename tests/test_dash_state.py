@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -136,6 +137,7 @@ def collect(tmp_path: Path, runner=canned, perf: dict | None = None) -> dict:
         launch_path=tmp_path / "launch-failures.json",
         requests_path=tmp_path / "requests.json",
         untested_path=tmp_path / "main-untested",  # the host's real mark would leak in
+        stall_dir=tmp_path,
     )
 
 
@@ -221,6 +223,32 @@ def test_main_untested_needs_you(tmp_path: Path) -> None:
     (n,) = [n for n in s["needs_you"] if n["kind"] == "main-untested"]
     assert s["main_untested"] == {"sha": "abc1234def0", "minutes": 42} and "after 42 min" in n["why"]
     assert n["url"].endswith("/commit/abc1234def0")
+
+
+def test_stalls_one_entry_per_cause_once_old(tmp_path: Path) -> None:
+    now = int(time.time())
+    old, red = now - 121 * 60, "main is red"
+    log = ["[04:00:01] main fixer: not started (no host: x)", "[04:00:02] main is RED at abc"]
+
+    def stalls(main: str | None, prs: dict) -> list[dict]:
+        (tmp_path / "waiting-prs.json").write_text(json.dumps(prs))
+        (tmp_path / "main-red").unlink(missing_ok=True)
+        if main:
+            (tmp_path / "main-red").write_text(main)
+        return dash.stall_needs(tmp_path, 120, now, lambda: log, "https://github.com/o/r")
+
+    def row(since: int, cause: str, note: str = "n") -> dict:
+        return {"since": since, "cause": cause, "note": note}
+
+    assert stalls(f"{now - 119 * 60} red", {"8": row(now - 119 * 60, red)}) == []
+    (n,) = stalls(f"{old} red", {"8": row(old, red), "9": row(now, red)})  # the PRs it holds are not asks of their own
+    assert n["why"] == "main CI is red for 121 min, holding #8, #9. Loop log: main fixer: not started (no host: x)"
+    cap = "daily cap reached"
+    got = stalls(
+        None, {"8": row(old, cap), "9": row(old, cap), "10": row(old, "", "merge conflict"), "11": row(now, "")}
+    )
+    assert [(n["cause"], n["ref"]) for n in got] == [(cap, "#8"), ("#10: merge conflict", "#10")]
+    assert got[0]["why"].startswith("#8, #9 green and approved, not merged for 121 min")
 
 
 def test_repeated_launch_failure_needs_you(tmp_path: Path) -> None:

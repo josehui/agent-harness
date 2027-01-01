@@ -139,7 +139,7 @@ stop_finished_fixers
 me=$(my_login)
 if [[ -n "$ONLY" ]]; then PRS="$ONLY"
 else PRS=$(gh pr list --state open --json number,author -q ".[] | select(.author.login == \"$me\") | .number"); fi
-merged=0
+merged=0; waiting=""  # waiting = "<PR>\t<shared cause or empty>\t<note>" per green, approved, unmerged PR (stall alarm)
 REPO_SLUG=$(git remote get-url origin 2>/dev/null | grep -oE 'github\.com[:/][^/]+/[^/]+$' | sed -E 's#^github\.com[:/]##; s#\.git$##' || true)
 for PR in $PRS; do
   info=$(gh pr view "$PR" --json headRefName,headRefOid,mergeable,isDraft,commits,comments,labels,statusCheckRollup,author,isCrossRepository)
@@ -227,6 +227,7 @@ for PR in $PRS; do
   if [[ "$ci" == needs-label && ( "$decision" == merge || "$note" == *"Director merges by hand"* ) ]]; then
     decision="wait"; note="$note, but pr-guards red: needs the director-approved label"
   fi
+  ready=0; [[ "$decision" == merge || ( "$ci" == green && "$verdict" == APPROVE* ) ]] && ready=1
   if [[ "$decision" == "merge" && -n "$blocked_reason" ]]; then
     # blocked_reason is "main is red" only when nothing else blocks (checked last, above)
     if [[ "$blocked_reason" == "main is red" && "$branch" == fix/main-* ]] \
@@ -245,6 +246,10 @@ for PR in $PRS; do
   log "PR #$PR [$lane] ci=$ci review=${verdict%% *} → $decision ($note)${nd:+ needs-director: $nd} | $why"
   (( DRY )) && continue
   if [[ -n "$nd" ]]; then gh pr edit "$PR" "--$nd-label" needs-director >/dev/null 2>&1 || log "WARN PR #$PR: could not $nd needs-director"; fi
+
+  cause=""; [[ "$note" == *", but $blocked_reason" && -n "$blocked_reason" ]] && cause="${blocked_reason%% (*}"
+  # closed hours end by themselves; a PR that waits on the Director is asked about already
+  (( ready && ! waits )) && [[ "$decision" != merge && "$cause" != "outside automerge_hours"* ]] && waiting+="$PR"$'\t'"$cause"$'\t'"$note"$'\n'
 
   if [[ "$decision" == "merge" ]]; then
     gh pr edit "$PR" --add-label automerged >/dev/null 2>&1 || true
@@ -269,6 +274,7 @@ for PR in $PRS; do
       fi
     else
       log "ERROR automerge: gh pr merge #$PR failed"
+      waiting+="$PR"$'\t\t'"gh pr merge failed"$'\n'
     fi
   elif [[ "$decision" == "review" ]]; then
     if reviewer_running_for_pr "$PR"; then
@@ -293,6 +299,12 @@ for PR in $PRS; do
   fi
 done
 log "automerge: $merged merged"
+if [[ -z "$ONLY" ]] && (( ! DRY )); then  # since when each of them waits: harness/dash turns an old one into a "Needs you" entry
+  f="$SWITCH_DIR/waiting-prs.json"; mkdir -p "$SWITCH_DIR"
+  old=$(jq -ce 'select(type == "object")' "$f" 2>/dev/null) || old='{}'
+  jq -Rn --argjson old "$old" '[inputs | select(length > 0) | split("\t")
+      | {key: .[0], value: {since: ($old[.[0]].since // (now | floor)), cause: .[1], note: .[2]}}] | from_entries' <<<"$waiting" >"$f.tmp" && mv "$f.tmp" "$f"
+fi
 # A PR merged or closed by hand still carries needs-director: drop it (gh's closed includes merged).
 if [[ -z "$ONLY" ]] && (( ! DRY )); then
   for PR in $(gh pr list --state closed --label needs-director --limit 50 --json number -q '.[].number' 2>/dev/null); do

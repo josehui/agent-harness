@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -672,6 +672,10 @@ def test_needs_director_dropped_from_closed_prs(repo: tuple[Path, dict[str, str]
     ]
 
 
+def ago(minutes: int) -> str:
+    return (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 # --- drafts: CHANGES gets its fixer, nothing else happens ---------------------------------
 
 CHANGES = {"id": "c1", "body": "CHANGES: fix it", "createdAt": "2026-01-14T12:00:00Z"}
@@ -696,7 +700,7 @@ def test_draft_with_changes_goes_to_fix(repo: tuple[Path, dict[str, str]], ci: s
     assert "gh pr ready 9" in calls and "unless the PR body says what it is waiting for" in calls
     assert "`make check` and the tests of the behaviour" in calls and "only if the review itself asks for it" in calls
     assert "fix-dispatched c1" in actions
-    relayed = {"body": "<!-- demo:fix-dispatched c1 -->", "createdAt": "2026-01-14T12:01:00Z"}
+    relayed = {"body": "<!-- demo:fix-dispatched c1 -->", "createdAt": ago(5)}
     gh(env, "pr_view.json", json.loads(gh_read(env, "pr_view.json")) | {"comments": [CHANGES, relayed]})
     _, out, calls = run(work, env, "automerge.sh")
     assert "already dispatched" in out and "PASEO run" not in calls and "PASEO send" not in calls, out
@@ -746,6 +750,132 @@ def test_fixers_are_asked_for_the_pre_push_command(repo: tuple[Path, dict[str, s
     push_contract(work, "CONTRACT APPROVED")
     _, out, calls = run(work, {**env, "HARNESS_ORPHAN_GRACE_MIN": "0"}, "orphans.sh")
     assert "`just quick` green; open the PR" in calls and "just ci" not in calls, out
+
+
+# --- a relayed CHANGES that leads nowhere: one retry, then the Director -----------------------------------
+
+NOBODY = "nobody reads questions here; decide, push, and write open points in the PR"
+OWN = {"id": "b1", "status": "idle", "name": "demo: X-02 fixer PR #9"}
+
+
+def relayed_pr(work: Path, env: dict[str, str], *marks: tuple[str, int], agents: list[dict] | None = None, **view):
+    """CHANGES on PR #9 plus one marker comment per (name, minutes ago)."""
+    notes = [{"body": f"x <!-- demo:{m} c1 -->", "createdAt": ago(t)} for m, t in marks]
+    director_pr(work, env, [CHANGES, *notes], **view)
+    env["FAKE_ALL"] = json.dumps(agents or [])
+
+
+@pytest.mark.parametrize("status", ["idle", "closed"])
+def test_dead_relay_is_retried_once(repo: tuple[Path, dict[str, str]], status: str) -> None:
+    work, env = repo
+    relayed_pr(work, env, ("fix-dispatched", 61), agents=[{**OWN, "status": status}])
+    _, out, calls = run(work, env, "automerge.sh")
+    assert ("PASEO send b1" in calls) == (status == "idle") and ("PASEO run" in calls) == (status == "closed"), out
+    assert NOBODY in calls and "CHANGES: fix it" in calls
+    assert "fix-retried c1" in gh_read(env, "actions")
+
+
+@pytest.mark.parametrize(
+    ("marks", "agents", "view"),
+    [
+        ([("fix-dispatched", 50)], [OWN], {}),
+        ([("fix-dispatched", 200), ("fix-retried", 50)], [OWN], {}),  # the retry gets its time too
+        ([("fix-dispatched", 200)], [OWN, {**OWN, "id": "b2", "status": "running"}], {}),
+        ([("fix-dispatched", 200), ("fix-retried", 100)], [{**OWN, "status": "running"}], {}),
+        ([("fix-dispatched", 200), ("fix-retried", 100), ("fix-gave-up", 9)], [], {}),
+        ([("fix-dispatched", 200)], [], {"labels": [{"name": "needs-human"}]}),  # the Director has it
+    ],
+)
+def test_relay_is_not_retried(repo: tuple[Path, dict[str, str]], marks: list, agents: list, view: dict) -> None:
+    work, env = repo
+    relayed_pr(work, env, *marks, agents=agents, **view)
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "PASEO send" not in calls and "PASEO run" not in calls and not gh_read(env, "actions"), out
+
+
+def test_reviewer_or_other_pr_agent_does_not_hold_the_retry(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    others = ["demo: X-02 reviewer PR #9", "demo: pr91 fixer PR #91"]
+    agents = [{"id": f"o{i}", "status": "running", "name": n} for i, n in enumerate(others)]
+    relayed_pr(work, env, ("fix-dispatched", 61), agents=agents)
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "PASEO run" in calls and "PASEO send" not in calls, out
+
+
+def test_dead_retry_waits_for_the_director(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    relayed_pr(work, env, ("fix-dispatched", 200), ("fix-retried", 61), agents=[OWN])
+    _, out, calls = run(work, env, "automerge.sh")
+    acts = gh_read(env, "actions")
+    assert "pr edit 9 --add-label needs-human" in acts and "fix-gave-up c1" in acts, out
+    assert "PASEO send" not in calls and "PASEO run" not in calls
+    graph = json.loads(git(work, "show", "origin/main:work/graph.json"))
+    task = next(t for t in graph["tasks"] if t["id"] == "X-02")
+    assert task["status"] == "needs-human" and "relayed twice" in task["notes"]
+
+
+def test_relay_retry_minutes_is_configurable(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    cfg = work.parent / "custom.toml"
+    cfg.write_text('[project]\nname = "demo"\n[loop]\nrelay_retry_minutes = 5\n')
+    env["HARNESS_CONFIG"] = str(cfg)
+    relayed_pr(work, env, ("fix-dispatched", 6))
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "fix-retried c1" in gh_read(env, "actions"), out
+
+
+# --- stall alarm: what the loop records ------------------------------------------------------------------
+
+
+def waiting(env: dict[str, str]) -> dict:
+    return json.loads((state(env) / "waiting-prs.json").read_text())
+
+
+def test_approved_unmerged_pr_is_recorded_until_it_moves(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    fix_main_pr(work, env, "agent", [APPROVED], headRefName="t/X-02-x")
+    run(work, env, "automerge.sh")
+    row = waiting(env)["9"]
+    assert row["cause"] == "main is red" and row["note"] == "reviewer APPROVE, but main is red"
+    (state(env) / "waiting-prs.json").write_text(json.dumps({"9": {**row, "since": 5}}))
+    view = json.loads(gh_read(env, "pr_view.json"))
+    gh(env, "pr_view.json", view | {"mergeable": "CONFLICTING"})
+    run(work, env, "automerge.sh")
+    assert waiting(env) == {"9": {"since": 5, "cause": "", "note": "merge conflict"}}  # same wait, new reason
+    run(work, env, "automerge.sh", "--pr", "8")
+    assert waiting(env)["9"]["since"] == 5  # a pass over one PR says nothing about the others
+    gh(env, "pr_view.json", view | {"comments": []})
+    run(work, env, "automerge.sh")
+    assert waiting(env) == {}
+
+
+def test_waits_someone_knows_about_are_not_recorded(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    director_pr(work, env, [APPROVED])  # needs-director
+    run(work, env, "automerge.sh")
+    assert waiting(env) == {}
+    fix = (work / "config" / "merge_policy.toml").read_text()
+    (work / "config" / "merge_policy.toml").write_text(
+        fix.replace('automerge_hours = ""', 'automerge_hours = "00:00-00:00"')
+    )
+    stub_policy(work, "agent")
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "but outside automerge_hours" in out and waiting(env) == {}, out
+
+
+def test_main_red_since_survives_a_second_red_run(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    f = state(env) / "main-red"
+    red_main_with(env, [A])
+    run(work, env, "red_main.sh")
+    since, word = f.read_text().split()
+    assert int(since) > 1_700_000_000 and word == "red"
+    f.write_text("5 red\n")
+    run(work, env, "red_main.sh")
+    assert f.read_text() == "5 red\n"
+    gh(env, "run_list", "8 success 1\n")
+    run(work, env, "red_main.sh")
+    assert not f.exists()
 
 
 # --- only pr-guards red, for want of the Director's label: reviewed and relayed, never merged -------------

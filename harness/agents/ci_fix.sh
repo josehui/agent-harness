@@ -80,11 +80,7 @@ if [[ -n "$run_id" ]] && ! jq -e --arg m "$rerun_marker" '[.comments[].body | se
   fi
 fi
 (( infra )) && { log "ci-fix: PR #$PR ci failed before any step ran (infra) — not starting a fixer"; exit 0; }
-agents=$(paseo_ls_all 2>/dev/null || echo '[]')
-if jq -e --arg a "$PROJECT: ${task:-none} " --arg b "PR #$PR" \
-     '[.[] | select(.status != "closed" and .status != "error")
-       | select(((.name // "") | startswith($a)) or ((.name // "") | contains($b)))
-       | select((.name // "") | test("reviewer") | not)] | length > 0' <<<"$agents" >/dev/null; then
+if [[ "$(pr_agents "$PR" "$task")" != '[]' ]]; then
   log "ci-fix: PR #$PR has a live builder/fixer; leaving it"; exit 0
 fi
 # failures main has too are not this PR's. Inherit only when every check holds; anything unreadable → fixer.
