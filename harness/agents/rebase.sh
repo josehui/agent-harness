@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Resolve a PR's merge conflict with main so it doesn't sit forever (merge loop runs it).
-#   1. Mechanical: in a scratch worktree, `git rebase origin/main`. If git resolves every hunk and
-#      `check.pre_push_cmd` passes, or never got the host's test turn, force-push (with lease), once per main head.
-#      New head → CI + review run again as usual; nothing merges before that CI is green.
+#   1. Mechanical: in a scratch worktree, `git rebase origin/main`. If git resolves every hunk,
+#      force-push (with lease), once per main head. No tests here: they can take an hour, and the loop does nothing else
+#      meanwhile. CI tests the new head, nothing merges before it is green, and a red one gets a fixer (ci_fix.sh).
 #   An agent at work on the PR (builder, fixer) is left alone: no push under it, one message per head to merge main.
 #   2. Otherwise: the PR's idle agent gets the conflict; with none, start ONE conflict-fixer agent for that PR head (resolve by intent, keep both
 #      sides' changes, check green, push). A marker comment per head makes this happen once.
@@ -45,7 +45,6 @@ if [[ "$(cat "$pushed" 2>/dev/null)" == "$main" ]]; then
 fi
 wt=$(mktemp -d "${TMPDIR:-/tmp}/rebase-pr$PR-XXXX"); trap 'git worktree remove --force "$wt" >/dev/null 2>&1; rm -rf "$wt"' EXIT
 git worktree add -q --detach "$wt" "origin/$branch" || exit 0
-ok=0; untested=""
 if (
   cd "$wt"
   export GIT_EDITOR=true
@@ -78,18 +77,9 @@ PY
   done
   git rebase --abort >/dev/null 2>&1; exit 1
 ); then
-  # Quick gate before pushing: what the project asks for before a push (CI tests the new head anyway).
-  # A gate that queues for a per-host test turn waits a minute at most here (HARNESS_TEST_LOCK_WAIT) and prints
-  # `check NOT FINISHED` when the turn never came: pushed untested. On a busy host the turn may never come.
-  if out=$(cd "$wt" && { [[ ! -x scripts/init.sh ]] || ./scripts/init.sh; } 2>&1 && HARNESS_TEST_LOCK_WAIT=60 bash -c "$CHECK_PRE_PUSH_CMD" 2>&1); then ok=1
-  elif grep -q '^check NOT FINISHED' <<<"$out"; then ok=1; untested=" (tests not run here: another run has the turn; ci tests it)"
-  else log "rebase: PR #$PR rebased cleanly but '$CHECK_PRE_PUSH_CMD' fails → fixer"; fi
-fi
-
-if (( ok )); then
-  if (( DRY )); then log "rebase: PR #$PR would push mechanical rebase$untested"; exit 0; fi
+  if (( DRY )); then log "rebase: PR #$PR would push mechanical rebase"; exit 0; fi
   git -C "$wt" push -q --force-with-lease="$branch:$head" origin "HEAD:$branch" \
-    && { mkdir -p "${pushed%/*}"; echo "$main" >"$pushed"; log "rebase: PR #$PR rebased onto main and pushed$untested"; }
+    && { mkdir -p "${pushed%/*}"; echo "$main" >"$pushed"; log "rebase: PR #$PR rebased onto main and pushed"; }
   exit 0
 fi
 

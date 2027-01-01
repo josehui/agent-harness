@@ -118,16 +118,15 @@ def test_graph_only_conflict_is_rebased_and_pushed(repo: tuple[Path, dict[str, s
     assert "PASEO run" not in log and "PASEO send" not in log
 
 
-BUSY = "check:\n\t@echo 'check NOT FINISHED: tests NOT run'; exit 75\n"
-
-
 @pytest.mark.parametrize("graph_conflict", [False, True])
-def test_rebase_without_a_test_turn_is_pushed_once_per_main_head(
+def test_clean_rebase_is_pushed_untested_once_per_main_head(
     repo: tuple[Path, dict[str, str]], graph_conflict: bool
 ) -> None:
-    """Another run has the host's test turn: ci tests the clean rebase instead. No second push onto the same main."""
+    """The gate can take an hour and would hold up the whole loop: ci tests the rebase. No second push onto the same main."""
     work, env = repo
-    commit(work, "Makefile", BUSY, "busy host")
+    (work / "scripts/init.sh").write_text('#!/usr/bin/env bash\necho RAN-INIT >> "$FAKE_LOG"\n')
+    (work / "scripts/init.sh").chmod(0o755)
+    commit(work, "Makefile", 'check:\n\t@echo RAN-GATE >> "$$FAKE_LOG"; exit 1\n', "a gate that fails")
     git(work, "push", "-q", "origin", "main")
     if graph_conflict:
         _clean_graph_conflict(work)
@@ -138,8 +137,8 @@ def test_rebase_without_a_test_turn_is_pushed_once_per_main_head(
     old = git(work, "rev-parse", "origin/t/X-01-a").strip()
 
     out, log = run(work, env, "t/X-01-a")
-    assert "rebased onto main and pushed (tests not run here" in out, out
-    assert "PASEO run" not in log and "pr comment" not in log, log
+    assert "rebased onto main and pushed" in out, out
+    assert "PASEO run" not in log and "pr comment" not in log and "RAN-" not in log, log
     git(work, "fetch", "-q", "origin")
     git(work, "merge-base", "--is-ancestor", "origin/main", "origin/t/X-01-a")
 
@@ -154,20 +153,6 @@ def test_rebase_without_a_test_turn_is_pushed_once_per_main_head(
     git(work, "push", "-q", "origin", "main")
     out, _ = run(work, env, "t/X-01-a")
     assert "rebased onto main and pushed" in out, out
-
-
-def test_real_conflict_without_a_test_turn_still_goes_to_a_fixer(repo: tuple[Path, dict[str, str]]) -> None:
-    work, env = repo
-    commit(work, "Makefile", BUSY, "busy host")
-    git(work, "push", "-q", "origin", "main")
-    branch_off(work, "t/X-02-b", "a.txt", "line1\nBRANCH\nline3\n")
-    commit(work, "a.txt", "line1\nMAIN\nline3\n", "main edits same line")
-    git(work, "push", "-q", "origin", "main")
-    before = git(work, "rev-parse", "origin/t/X-02-b")
-    out, _ = run(work, env, "t/X-02-b")
-    assert "conflict fixer started" in out, out
-    git(work, "fetch", "-q", "origin")
-    assert git(work, "rev-parse", "origin/t/X-02-b") == before
 
 
 @pytest.mark.invariant
@@ -915,26 +900,14 @@ def _clean_graph_conflict(work: Path) -> None:
     git(work, "push", "-q", "origin", "main")
 
 
-@pytest.mark.parametrize("init_rc", [None, 0, 1])
-def test_rebase_gate_runs_configured_check_and_optional_init(
-    repo: tuple[Path, dict[str, str]], init_rc: int | None
-) -> None:
+def test_conflict_fixer_is_told_the_configured_check(repo: tuple[Path, dict[str, str]]) -> None:
     work, env = repo
-    (work / "Makefile").unlink()
-    if init_rc is not None:
-        (work / "scripts/init.sh").write_text(f"#!/usr/bin/env bash\nexit {init_rc}\n")
-        (work / "scripts/init.sh").chmod(0o755)
-    commit(work, "c.txt", "c\n", "no Makefile")
+    _custom_check(work, env, "false", "just quick")
+    branch_off(work, "t/X-02-b", "a.txt", "line1\nBRANCH\nline3\n")
+    commit(work, "a.txt", "line1\nMAIN\nline3\n", "main edits same line")
     git(work, "push", "-q", "origin", "main")
-    gate = 'X=1 && echo "CHECK $X" >> "$FAKE_LOG"'
-    _custom_check(work, env, "false", gate)
-    _clean_graph_conflict(work)
-    out, log = run(work, env, "t/X-01-a")
-    if init_rc:
-        assert "rebased cleanly but" in out and "CHECK 1" not in log, out
-        assert f"Then run `{gate}` until green" in log and "make check" not in log
-    else:
-        assert "rebased onto main and pushed" in out and "CHECK 1" in log, out
+    _, log = run(work, env, "t/X-02-b")
+    assert "Then run `just quick` until green" in log and "make check" not in log, log
 
 
 def test_main_ci_state_reads_the_configured_workflow(repo: tuple[Path, dict[str, str]]) -> None:
