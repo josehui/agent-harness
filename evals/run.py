@@ -8,7 +8,7 @@ on the branch the agent pushed.
 
   evals/run.py verify                 the checks: must fail on `base` and pass on `solution` (no agent, no tokens)
   evals/run.py run --repeat 2         run the agent; --prompt FILE replaces the builder prompt, to compare two
-  evals/run.py show RESULTS.json ...  the table again
+  evals/run.py show RESULTS.json ...  the tables again, one per model and prompt
 
 Needs Docker and the image: docker build -t harness-eval --build-arg AGENT="<npm packages>" evals
 """
@@ -16,6 +16,7 @@ Needs Docker and the image: docker build -t harness-eval --build-arg AGENT="<npm
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -26,7 +27,7 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,8 @@ TASKS = ROOT / "evals" / "tasks"
 GIT_ID = ("-c", "user.name=eval", "-c", "user.email=eval@example.com")
 # ponytail: reads the token count from omp's JSON stream only. Another CLI needs its own line in `tokens_of`.
 OMP = "omp -p --auto-approve --no-session --no-lsp --mode json --tools read,bash,edit,write,grep,glob --model {model} {prompt}"
+
+CHECK_S = 900  # limit for one check
 
 
 def git(cwd: Path, *a: str) -> str:
@@ -63,25 +66,33 @@ def repo_at(box: Path, commit: str) -> Path:
     return box / "work"
 
 
-def docker(box: Path, name: str, image: str, cmd: str, env: dict[str, str] | None = None) -> list[str]:
+def docker(
+    box: Path, name: str, image: str, cmd: str, env: dict[str, str] | None = None, network: str = "bridge"
+) -> list[str]:
     return [
-        "docker", "run", "--rm", "--init", "--name", name, "--network", "host", "--cpus", "4", "--memory", "6g",
+        "docker", "run", "--rm", "--init", "--name", name, "--network", network, "--cpus", "4", "--memory", "6g",
         "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{box}:/eval", "-w", "/eval/work", "-e", "HOME=/eval/home", "-e", "USER=eval",
         *(x for k, v in (env or {}).items() for x in ("-e", f"{k}={v}")), image, "bash", "-c", cmd,
     ]  # fmt: skip
 
 
-def check(box: Path, task: dict, ref: str, image: str) -> tuple[bool, str]:
-    """Run the task's check on `ref` with the tests of `base`: the agent's own tests do not count, for or against it."""
+def check(box: Path, task: dict, ref: str, image: str) -> tuple[bool | None, str]:
+    """Run the task's check on `ref` with the tests of `base`: the agent's own tests do not count, for or against it.
+    None: it did not end in time."""
     work = box / "check"
     shutil.rmtree(work, ignore_errors=True)
     git(box, "clone", "-q", "origin.git", "check")
     git(work, "checkout", "-q", "--detach", ref)
-    shutil.rmtree(work / "tests")
+    shutil.rmtree(work / "tests", ignore_errors=True)  # the branch may have dropped it
     git(work, "checkout", "-q", task["base"], "--", "tests")
     shutil.copy(TASKS / task["name"] / "check.py", work / "tests" / "test_eval_check.py")
     cmd = "cd /eval/check && uv run -q pytest -q -p no:cacheprovider tests/test_eval_check.py"
-    r = subprocess.run(docker(box, f"check-{box.name}", image, cmd), capture_output=True, text=True, timeout=900)
+    name = f"check-{box.name}"
+    try:
+        r = subprocess.run(docker(box, name, image, cmd), capture_output=True, text=True, timeout=CHECK_S)
+    except subprocess.TimeoutExpired:  # this stopped only the docker client
+        subprocess.run(["docker", "kill", name], capture_output=True)
+        return None, f"the check did not end in {CHECK_S} s"
     return r.returncode == 0, (r.stdout + r.stderr)[-3000:]
 
 
@@ -122,17 +133,15 @@ class Budget:
             return self.left > 0
 
 
-def run_one(t: dict, n: int, a: argparse.Namespace, budget: Budget) -> dict:
-    res = {"task": t["name"], "run": n, "passed": False, "handed_over": False, "tokens": 0, "turns": 0, "minutes": 0.0}
+def run_one(t: dict, a: argparse.Namespace, budget: Budget, res: dict) -> None:
+    """One agent run. Fills `res` as it goes, so an error later on does not lose what was spent."""
     if budget.left <= 0:
-        return res | {"ended": "not started: total budget used"}
-    box = new_box(a.keep, f"{t['name']}-{n}")
+        res["ended"] = "not started: total budget used"
+        return
+    box = new_box(a.keep, f"{t['name']}-{res['run']}")
+    res["box"] = str(box)
     work = repo_at(box, t["base"])
-    for f in a.home:  # the agent's settings and model login, as a copy
-        dst = box / "home" / f
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(Path.home() / f, dst)
-    shutil.copy(a.prompt, work / "harness/prompts/builder.md")
+    (work / "harness/prompts/builder.md").write_bytes(a.prompt_text)
     if git(work, "status", "--porcelain"):
         git(work, "commit", "-qam", "chore: builder prompt")
     setup = ["scripts/harness", "add", t["title"], "--why", t["why"], "--verify", t["verify"]]
@@ -147,73 +156,116 @@ def run_one(t: dict, n: int, a: argparse.Namespace, budget: Budget) -> dict:
         f"Claim it first with: scripts/harness start {tid}"
     )
     agent = a.agent.replace("{model}", shlex.quote(a.model)).replace("{prompt}", shlex.quote(prompt))
-    began, name = time.time(), f"eval-{box.name}"
-    ended = "finished"
-    p = subprocess.Popen(
-        docker(box, name, a.image, f"{agent} </dev/null 2>/eval/stderr.txt", {"AGENT_ID": f"b-{tid}"}),
-        stdout=subprocess.PIPE, text=True,
-    )  # fmt: skip
-    timer = threading.Timer(a.minutes * 60, lambda: subprocess.run(["docker", "kill", name], capture_output=True))
-    timer.start()
-    with (box / "events.jsonl").open("w") as log:
-        for line in p.stdout or []:
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if e.get("type") != "message_update":  # the partial text; most of the volume
-                log.write(line)
-            if used := tokens_of(e):
-                res["tokens"] += used
-                res["turns"] += 1
-                if not budget.spend(used) or res["tokens"] > a.max_tokens:
-                    ended = "stopped: token limit"
-                    subprocess.run(["docker", "kill", name], capture_output=True)
-                    break
-    rc = p.wait()
-    timer.cancel()
-    res["minutes"] = round((time.time() - began) / 60, 1)
-    if ended == "finished" and rc:
-        ended = "stopped: time limit" if res["minutes"] >= a.minutes else f"exit {rc}"
-    heads = git(box / "origin.git", "for-each-ref", "--format=%(refname:short)", f"refs/heads/t/{tid}-*").splitlines()
-    graph = json.loads(git(box / "origin.git", "show", "main:work/graph.json"))
-    res["handed_over"] = any(x["id"] == tid and x["status"] == "in_review" for x in graph["tasks"])
-    if heads:
-        res["passed"], res["check"] = check(box, t, f"origin/{heads[0]}", a.image)
-    else:
-        res["check"] = "no branch pushed"
+    cmd = f"{agent} </dev/null 2>/eval/stderr.txt"
+    try:
+        for f in a.home:  # the agent's settings and model login, as a copy
+            dst = box / "home" / f
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(Path.home() / f, dst)
+        res["ended"] = watch(
+            box, docker(box, f"eval-{box.name}", a.image, cmd, {"AGENT_ID": f"b-{tid}"}, a.network), a, budget, res
+        )
+    finally:  # no login in a kept box, nor within reach of the agent's code when the check runs it
+        shutil.rmtree(box / "home")
+        (box / "home").mkdir()
     # the container has a network: say so when the agent looked up the original
     res["looked_up"] = bool(
         re.search(r"(github\.com|githubusercontent\.com)/josehui", (box / "events.jsonl").read_text())
     )
-    return res | {"ended": ended, "box": str(box)}
+    graph = json.loads(git(box / "origin.git", "show", "main:work/graph.json"))
+    res["handed_over"] = any(x["id"] == tid and x["status"] == "in_review" for x in graph["tasks"])
+    heads = git(box / "origin.git", "for-each-ref", "--format=%(refname:short)", f"refs/heads/t/{tid}-*").splitlines()
+    if not heads:
+        res["check"] = "no branch pushed"
+        return
+    ok, res["check"] = check(box, t, f"origin/{heads[0]}", a.image)
+    res["passed"] = bool(ok)
+    if ok is None:
+        res["ended"] += ", check timed out"
+
+
+def watch(box: Path, cmd: list[str], a: argparse.Namespace, budget: Budget, res: dict) -> str:
+    """Run the agent's container within its limits; how it ended. The container is gone afterwards."""
+    began, ended = time.time(), "finished"
+    kill = ["docker", "kill", cmd[cmd.index("--name") + 1]]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+    timer = threading.Timer(a.minutes * 60, lambda: subprocess.run(kill, capture_output=True))
+    timer.start()
+    try:
+        with (box / "events.jsonl").open("w") as log:
+            for line in p.stdout or []:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("type") != "message_update":  # the partial text; most of the volume
+                    log.write(line)
+                if used := tokens_of(e):
+                    res["tokens"] += used
+                    res["turns"] += 1
+                    if not budget.spend(used) or res["tokens"] > a.max_tokens:
+                        ended = "stopped: token limit"
+                        break
+    finally:
+        timer.cancel()
+        subprocess.run(kill, capture_output=True)  # no-op when it ended by itself
+        if p.stdout:
+            p.stdout.close()
+        rc = p.wait()
+        res["minutes"] = round((time.time() - began) / 60, 1)
+    if ended == "finished" and rc:
+        ended = "stopped: time limit" if res["minutes"] >= a.minutes else f"exit {rc}"
+    return ended
+
+
+def attempt(t: dict, n: int, a: argparse.Namespace, budget: Budget) -> dict:
+    """run_one, where whatever goes wrong fails this run only: the others cost tokens too."""
+    res = {"task": t["name"], "run": n, "model": a.model, "prompt": a.prompt_id, "passed": False, "handed_over": False}
+    res |= {"tokens": 0, "turns": 0, "minutes": 0.0, "ended": ""}
+    try:
+        run_one(t, a, budget, res)
+    except (Exception, SystemExit) as e:  # SystemExit: git() and the setup give up that way
+        res["ended"] = " ".join(f"error: {type(e).__name__}: {e}".split())[:300]
+    return res
 
 
 def show(rows: list[dict]) -> None:
-    print("| Task | Run | Check | Handed over | Tokens | Turns | Min | Ended |\n|---|---|---|---|---|---|---|---|")
-    for r in sorted(rows, key=lambda r: (r["task"], r["run"])):
-        yes = {True: "yes", False: "no"}
-        print(
-            f"| {r['task']} | {r['run']} | {'pass' if r['passed'] else 'FAIL'} | {yes[r['handed_over']]} "
-            f"| {r['tokens'] / 1e6:.2f} M | {r['turns']} | {r['minutes']} | {r['ended']} |"
-        )
-    print(f"\npassed {sum(r['passed'] for r in rows)}/{len(rows)}, {sum(r['tokens'] for r in rows) / 1e6:.2f} M tokens")
+    for model, prompt in sorted({(r["model"], r["prompt"]) for r in rows}):
+        group = [r for r in rows if (r["model"], r["prompt"]) == (model, prompt)]
+        print(f"\n{model}, prompt {prompt}\n")
+        print("| Task | Run | Check | Handed over | Tokens | Turns | Min | Ended |\n|---|---|---|---|---|---|---|---|")
+        for r in sorted(group, key=lambda r: (r["task"], r["run"])):
+            print(
+                f"| {r['task']} | {r['run']} | {'pass' if r['passed'] else 'FAIL'} | {'yes' if r['handed_over'] else 'no'} "
+                f"| {r['tokens'] / 1e6:.2f} M | {r['turns']} | {r['minutes']} | {r['ended']} |"
+            )
+        tokens = sum(r["tokens"] for r in group) / 1e6
+        print(f"\npassed {sum(r['passed'] for r in group)}/{len(group)}, {tokens:.2f} M tokens")
 
 
 def cmd_run(a: argparse.Namespace) -> int:
-    budget = Budget(a.total_tokens)
+    a.prompt_text = a.prompt.read_bytes()  # once: an edit halfway must not split the runs
+    a.prompt_id = f"{a.prompt.name}@{hashlib.sha256(a.prompt_text).hexdigest()[:8]}"
     jobs = [(t, n) for n in range(1, a.repeat + 1) for t in load(a.task)]
-    rows = []
+    out = a.out or Path(time.strftime("eval-results-%Y%m%d-%H%M%S.json"))
+    try:
+        with out.open("x") as f:  # before any token is spent
+            f.write("[]\n")
+    except FileExistsError:
+        sys.exit(f"{out} exists: results are paid for, so give --out another name")
+    budget, rows = Budget(a.total_tokens), []
     with ThreadPoolExecutor(a.jobs) as ex:
-        for r in ex.map(lambda j: run_one(*j, a, budget), jobs):
+        for done in as_completed([ex.submit(attempt, *j, a, budget) for j in jobs]):
+            r = done.result()
             rows.append(r)
+            out.write_text(json.dumps(rows, indent=1) + "\n")
             print(
                 f"{r['task']} {r['run']}: {'pass' if r['passed'] else 'FAIL'}, {r['ended']}",
                 file=sys.stderr,
                 flush=True,
             )
-            a.out.write_text(json.dumps(rows, indent=1) + "\n")
     show(rows)
+    print(f"\n{out}")
     return 0
 
 
@@ -231,12 +283,18 @@ def main() -> int:
     s.add_argument("--model", required=True)
     s.add_argument("--home", action="append", default=[], help="settings file under ~ the agent needs (repeatable)")
     s.add_argument("--prompt", type=Path, default=ROOT / "harness/prompts/builder.md", help="builder prompt to measure")
+    s.add_argument(
+        "--network",
+        default="bridge",
+        help="docker network of the agent; `host` also opens every service on this machine's loopback to it, "
+        "needed only when the model is served there",
+    )
     s.add_argument("--repeat", type=int, default=2)
     s.add_argument("--jobs", type=int, default=2)
     s.add_argument("--minutes", type=int, default=45, help="limit per run")
     s.add_argument("--max-tokens", type=int, default=3_000_000, help="limit per run, input and output")
     s.add_argument("--total-tokens", type=int, default=15_000_000, help="limit for all runs together")
-    s.add_argument("--out", type=Path, default=Path("eval-results.json"))
+    s.add_argument("--out", type=Path, help="new file for the results (default: eval-results-<time>.json)")
     s = sub.add_parser("show")
     s.add_argument("files", nargs="+", type=Path)
     s.set_defaults(f=lambda a: show([r for f in a.files for r in json.loads(f.read_text())]) or 0)

@@ -4,6 +4,7 @@ import pytest
 from test_rebase import branch_off, commit, git, repo, run  # noqa: F401
 
 NOT_FINISHED = "check:\n\t@echo 'check NOT FINISHED: tests NOT run'; exit 75\n"
+PASSES = "check:\n\t@echo check ok\n"
 FAILS = "check:\n\t@echo 'check FAILED: 1/6 steps failed'; exit 1\n"
 
 
@@ -32,15 +33,16 @@ def on_main(work):
     )
 
 
-def test_pushed_once_per_main_commit(repo):  # noqa: F811
+@pytest.mark.parametrize("makefile", [NOT_FINISHED, PASSES])
+def test_pushed_once_per_main_commit(repo, makefile):  # noqa: F811
     work, env = repo
-    old = prepare(work, NOT_FINISHED)
+    old = prepare(work, makefile)
     out, calls = run(work, env, "t/X-01-a")
     assert head(work) != old and on_main(work), out
     assert "PASEO run" not in calls and "PASEO send" not in calls
     git(work, "push", "-q", "-f", "origin", f"{old}:refs/heads/t/X-01-a")
     out, calls = run(work, env, "t/X-01-a")
-    assert head(work) == old and "PASEO run" not in calls, out
+    assert head(work) == old and "PASEO run" not in calls and "PASEO send" not in calls, out
     main_moves(work, "d.txt")
     out, _ = run(work, env, "t/X-01-a")
     assert head(work) != old and on_main(work), out

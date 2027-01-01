@@ -8,10 +8,10 @@ import pytest
 from test_contracts_loop import git, repo  # noqa: F401
 
 GH = """#!/usr/bin/env bash
-# merged PRs: only for branches that start with t/done
+# merged PRs: only for branches that start with t/done; like the real one, an empty --head matches any
 for ((i = 1; i <= $#; i++)); do
   if [[ "${!i}" == --head ]]; then
-    j=$((i + 1)); [[ "${!j}" == t/done* ]] && echo 1111111111111111111111111111111111111111
+    j=$((i + 1)); [[ -z "${!j}" || "${!j}" == t/done* ]] && echo 1111111111111111111111111111111111111111
     exit 0
   fi
 done

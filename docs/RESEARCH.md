@@ -57,6 +57,8 @@ prompt, two identical runs each.
 - All six passed and were handed over, so these tasks cannot show that one prompt is better. Harder ones are needed first:
   work whose first version got `CHANGES`, with the finding in the check.
 - The same setup used up to 45% more tokens the second time. Two runs cannot show a smaller difference in cost.
+- These runs were judged before the checks were tightened (a waiting draft is never rebased, one push per commit of main
+  also when the host's check passes). The branches were not kept, so they were not judged again.
 - Tokens are input and output together, as the agent reports them, with no discount for cached input.
 
 ## How far to trust this
