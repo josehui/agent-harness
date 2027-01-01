@@ -24,7 +24,7 @@
       "touches": [
         "evals/"
       ],
-      "notes": "The new prompts follow published advice and have not been measured on our own work. | needs-human: Runs 10-20 past tasks through a builder at least twice. What budget may it use? Recommendation: agree a token cap first, and try 3 tasks before the full set."
+      "notes": "The new prompts follow published advice and have not been measured on our own work. | needs-human: Runs 10-20 past tasks through a builder at least twice. What budget may it use? Recommendation: agree a token cap first, and try 3 tasks before the full set. | needs-human: Director 2027-01-01: pilot with 3 tasks first, at most 3M tokens per run and 15M in total; then decide on the full set"
     },
     {
       "status": "todo",
