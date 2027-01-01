@@ -61,13 +61,12 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" || "$(git branch --sho
 fi
 # The cron appends here forever (it grows to tens of MB): keep 7 daily generations; the dash reads across them.
 rotate_log "$HOME/.$PROJECT/logs/merge_loop.log" 7
-# The dash unit runs from this clone and loads its code once: restart it when a pull changed
-# what it imports (harness/dash/__init__.py → harness/{config,graph,ci_status,perf_nightly,policy}).
+# The dash unit runs from this clone and loads its code once: restart it when the clone has newer code than it loaded
+# (harness/dash/__init__.py → harness/{config,graph,ci_status,perf_nightly,policy}). Asked of the clone's reflog at the
+# time the unit started, so a pull by another script, or one a restart did not follow, counts as well.
 DASH_PATHS='^(harness/dash/|harness/(__init__|__main__|config|graph|ci_status|perf_nightly|policy)\.py$|scripts/harness$)'
-dash_restart() {  # dash_restart <old-sha>: try-restart the dash unit if <old>..HEAD touched DASH_PATHS
-  local new unit err
-  new=$(git rev-parse HEAD)
-  grep -qE "$DASH_PATHS" <<<"$(git diff --name-only "$1" "$new")" || return 0
+dash_restart() {
+  local unit since old new err
   command -v systemctl >/dev/null || return 0
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"  # cron has none, and then systemctl --user cannot connect
   unit=$(cd "$REPO_ROOT" && PYTHONPATH=. python3 -c 'from pathlib import Path
@@ -75,15 +74,20 @@ from harness.config import load_runtime_config
 from harness.dash.install import unit_name
 print(unit_name(load_runtime_config(Path("."))))' 2>/dev/null) || return 0
   systemctl --user is-active --quiet "$unit" 2>/dev/null || return 0
+  since=$(systemctl --user show "$unit" -p ActiveEnterTimestamp --value --timestamp=unix 2>/dev/null) || since=""
+  new=$(git rev-parse HEAD)
+  # a reflog that does not go back that far gives its oldest entry
+  old=$(git rev-parse -q --verify "HEAD@{${since#@}}" 2>/dev/null) \
+    || { log "ERROR dash: cannot tell which code $unit runs (started: ${since:-unknown})"; return 0; }
+  grep -qE "$DASH_PATHS" <<<"$(git diff --name-only "$old" "$new")" || return 0
   if err=$(systemctl --user try-restart "$unit" 2>&1); then
-    log "dash: restarted (harness/dash changed ${1:0:7}..${new:0:7})"
+    log "dash: restarted (harness/dash changed ${old:0:7}..${new:0:7})"
   else
     log "ERROR dash: try-restart $unit failed: ${err:-no output}"
   fi
 }
-old_head=$(git rev-parse HEAD)
 git fetch -q origin main && git merge -q --ff-only origin/main || { log "ERROR merge-loop: cannot fast-forward main"; exit 1; }
-dash_restart "$old_head"
+dash_restart
 
 # Also fast-forward the human checkout (PASEO_PROJECT_ROOT, where the project may be installed editable),
 # but only when it is on main with no tracked changes; branches and local work are never touched.

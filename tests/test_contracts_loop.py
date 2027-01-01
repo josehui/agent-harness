@@ -315,36 +315,38 @@ def test_merge_loop_fast_forwards_clean_human_checkout_only(tmp_path: Path) -> N
     assert git(human, "log", "-1", "--format=%s").strip() == "2"
 
 
+STARTED = 1_800_000_000
+
+
 @pytest.mark.parametrize(
-    ("changed", "state", "restart_rc", "calls", "logged"),
+    ("changed", "pulled", "state", "restart_rc", "calls", "logged"),
     [
-        (
-            "harness/dash/index.html",
-            "active",
-            0,
-            ["is-active", "try-restart"],
-            "dash: restarted (harness/dash changed",
-        ),
-        ("harness/config.py", "active", 0, ["is-active", "try-restart"], "dash: restarted"),
-        ("src/demo/x.py", "active", 0, [], ""),
-        ("harness/dash/index.html", "inactive", 0, ["is-active"], ""),
-        ("harness/dash/index.html", "absent", 0, [], ""),
-        ("harness/dash/x.py", "active", 1, ["is-active", "try-restart"], "ERROR dash: try-restart"),
+        ("harness/dash/index.html", 60, "active", 0, ["is-active", "show", "try-restart"], "dash: restarted (harness/"),
+        ("harness/config.py", 60, "active", 0, ["is-active", "show", "try-restart"], "dash: restarted"),
+        ("harness/config.py", -60, "active", 0, ["is-active", "show"], ""),  # started after the pull: has it already
+        ("src/demo/x.py", 60, "active", 0, ["is-active", "show"], ""),
+        ("harness/dash/index.html", 60, "inactive", 0, ["is-active"], ""),
+        ("harness/dash/index.html", 60, "absent", 0, [], ""),
+        ("harness/dash/x.py", 60, "active", 1, ["is-active", "show", "try-restart"], "ERROR dash: try-restart"),
+        ("harness/dash/x.py", 60, "ageless", 0, ["is-active", "show"], "ERROR dash: cannot tell which code"),
     ],
 )
-def test_merge_loop_restarts_dash_when_its_code_changed(
-    tmp_path: Path, changed: str, state: str, restart_rc: int, calls: list[str], logged: str
+def test_merge_loop_restarts_dash_that_runs_older_code(
+    tmp_path: Path, changed: str, pulled: int, state: str, restart_rc: int, calls: list[str], logged: str
 ) -> None:
+    """Whoever pulled it, and in whichever pass: dispatch.sh also pulls, in the middle of one."""
     repo = tmp_path / "r"
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
-    (repo / "seed").write_text("1")
-    git(repo, "add", ".")
-    git(repo, "commit", "-qm", "1")
-    old = git(repo, "rev-parse", "HEAD").strip()
-    (repo / changed).parent.mkdir(parents=True, exist_ok=True)
-    (repo / changed).write_text("2")
-    git(repo, "add", ".")
-    git(repo, "commit", "-qm", "2")
+
+    def commit_at(when: int, path: str) -> None:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("x")
+        git(repo, "add", ".")
+        env = {**os.environ, **GIT_ENV, "GIT_COMMITTER_DATE": f"{when} +0000"}  # also the time in the reflog
+        subprocess.run(["git", "commit", "-qm", path], cwd=repo, env=env, check=True)
+
+    commit_at(STARTED - 3600, "seed")
+    commit_at(STARTED + pulled, changed)
     # PATH = only these tools: a real systemctl on the host must never be reached.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -352,16 +354,15 @@ def test_merge_loop_restarts_dash_when_its_code_changed(
         (bin_dir / tool).symlink_to(shutil.which(tool))  # type: ignore[arg-type]
     if state != "absent":
         stub = bin_dir / "systemctl"
-        case = f"is-active) [[ {state} == active ]] ;; try-restart) echo boom; exit {restart_rc} ;;"
+        since = f"@{STARTED}" if state == "active" else ""
+        case = f"is-active) [[ {state} != inactive ]] ;; show) echo '{since}' ;; try-restart) echo boom; exit {restart_rc} ;;"
         stub.write_text(
             f'#!/usr/bin/env bash\n[[ -n "${{XDG_RUNTIME_DIR:-}}" ]] || exit 1\necho "$2 $*" >> "$CALLS"\ncase "$2" in {case} esac\n'
         )
         stub.chmod(0o755)
     src = (ROOT / "harness/agents/merge_loop.sh").read_text()
-    fn = src[src.index("DASH_PATHS=") : src.index("old_head=")]
-    script = (
-        f'set -euo pipefail\nlog() {{ echo "$*"; }}\nREPO_ROOT={ROOT}\n{fn}\ndash_restart {old}\necho pass-continues'
-    )
+    fn = src[src.index("DASH_PATHS=") : src.index("git fetch -q origin main")]
+    script = f'set -euo pipefail\nlog() {{ echo "$*"; }}\nREPO_ROOT={ROOT}\n{fn}\ndash_restart\necho pass-continues'
     calls_file = tmp_path / "calls"
     env = {**os.environ, **GIT_ENV, "PATH": str(bin_dir), "CALLS": str(calls_file)}
     env.pop("HARNESS_CONFIG", None)
