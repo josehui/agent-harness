@@ -88,6 +88,8 @@ class PromptsConfig:
 @dataclass
 class LoopConfig:
     interval_minutes: int = 5
+    relay_retry_minutes: int = 60  # a relayed CHANGES nobody works on is relayed once more (fix_feedback.sh)
+    stall_minutes: int = 120  # red main, or a green approved PR nobody merges: one "Needs you" entry after this long
 
 
 @dataclass

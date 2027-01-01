@@ -16,7 +16,8 @@ Live read-only view of the agent loop: graph, PRs, agents, merge-loop log. Stdli
   (agent id, open batch, items). `harness/agents/ask_director.sh` sends "Needs you" items, one batch at a time, to the
   `<project>: Director inbox` Paseo agent; turn it off with `[agents] inbox = false` in `.harness.toml`.
 - **Needs you**: director-lane PRs approved + green (merge them), tasks `blocked`, `needs-human` once their deps are done,
-  PRs at the CHANGES round limit or labelled `needs-human`; collector errors (`ERROR <source>: ...`) show here too.
+  PRs at the CHANGES round limit or labelled `needs-human`; `stall`: main not green, or a green and approved PR
+  unmerged, for `loop.stall_minutes` with nothing else asking you; collector errors (`ERROR <source>: ...`) show here too.
 - **Task DAG**: tasks by milestone and status; click a task for acceptance, verify, contract/review links.
 - **Pull requests**: open PRs with merge lane (auto/agent/director), CI verdict, latest review verdict, round.
 - **Agents**: paseo agents for this project: role, task, status.

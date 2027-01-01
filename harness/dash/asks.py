@@ -123,19 +123,19 @@ def item(n: dict, s: dict) -> tuple[str, str, str] | None:
             ver, opts = why, ()  # reply "#n <its option number>"
         else:
             opts = ("leave it to the next triage batch", "close it", "say what to do")
-    else:  # perf-nightly, main-untested, launch: facts to act on, no repo object to decide
+    else:  # perf-nightly, main-untested, launch, stall: facts to act on, no repo object to decide
         if kind == "main-untested":
             mu = s.get("main_untested") or {}
             if mu.get("minutes", 0) <= UNTESTED_MIN or _ci_running(mu.get("sha", "")):
                 return None
-        ref = {"perf-nightly": "perf", "main-untested": "main"}.get(kind) or n.get("agent") or kind
+        ref = {"perf-nightly": "perf", "main-untested": "main"}.get(kind) or n.get("agent") or n.get("ref") or kind
         what, opts = kind, ("I'll look (ack)", "say what to do")
         ver = link if kind == "main-untested" else ""
         if kind == "perf-nightly":
             ver = ",".join((s.get("perf_nightly") or {}).get("failed") or [])
     opt = f" Options: {_opts(*opts)}." if opts else ""
     line = f'{what}: {why}.{opt} {link} — reply "{ref} <option>[: note]"'
-    return f"{kind}:{ref}", ver, " ".join(line.split())
+    return f"{kind}:{n.get('cause') or ref}", ver, " ".join(line.split())
 
 
 def relaxed(prs: list[int], repo: str) -> tuple[str, str, str]:

@@ -19,7 +19,7 @@ Each line has a kind, a reference and title, why it waits, numbered options, a l
    - **Task:** `scripts/harness graph status <ID> <todo|blocked|needs-human> --reason "Director <date>: <their words>"`.
    - **T0 contract:** on the task branch, under `## Review` in `work/contracts/<ID>.md`, add a line that starts with
      `DIRECTOR APPROVED (<date>: "<their words>")`, or the changes they want. Commit and push.
-   - **Nightly, untested main, failed launch:** these are facts. An acknowledgement needs nothing.
+   - **Nightly, untested main, failed launch, stall:** these are facts. An acknowledgement needs nothing.
 3. Confirm in one line per item what you did.
 4. Run `PYTHONPATH=. python3 -m harness.dash.asks answered`, so the loop may send the next batch.
 

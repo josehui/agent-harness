@@ -115,7 +115,7 @@ def test_graph_only_conflict_is_rebased_and_pushed(repo: tuple[Path, dict[str, s
     assert git(work, "merge-base", "--is-ancestor", "origin/main", "origin/t/X-01-a") == ""
     assert '"main"' in git(work, "show", "origin/t/X-01-a:work/graph.json")  # main's graph wins
     assert git(work, "show", "origin/t/X-01-a:b.txt") == "feature\n"
-    assert "PASEO" not in log
+    assert "PASEO run" not in log and "PASEO send" not in log
 
 
 def test_rebase_without_a_test_turn_starts_no_fixer(repo: tuple[Path, dict[str, str]]) -> None:
@@ -156,7 +156,7 @@ def test_graph_conflict_keeps_tasks_the_branch_adds(repo: tuple[Path, dict[str, 
     g = json.loads(git(work, "show", "origin/plan/P:work/graph.json"))
     assert g["tasks"] == [*main, *plan[1:]]
     assert g["milestones"] == ["A", "P", "Z"]
-    assert "PASEO" not in log
+    assert "PASEO run" not in log and "PASEO send" not in log
 
 
 @pytest.mark.invariant
@@ -219,6 +219,46 @@ def test_real_conflict_starts_one_fixer_per_head(repo: tuple[Path, dict[str, str
     env["COMMENTS"] = json.dumps([{"body": f"started <!-- demo:conflict-fixer {head} -->"}])
     out, log = run(work, env, "t/X-02-b")
     assert "already started" in out and "PASEO" not in log
+
+
+@pytest.mark.parametrize("name", ["demo: X-02 builder", "demo: pr7 fixer PR #7 conflict"])
+def test_conflict_running_agent_is_told_once_and_left_alone(repo: tuple[Path, dict[str, str]], name: str) -> None:
+    """Also when git could rebase it: a push under a working agent makes its own push fail."""
+    work, env = repo
+    branch_off(work, "t/X-02-b", "b.txt", "b\n")
+    commit(work, "a.txt", "main moves\n", "main")
+    git(work, "push", "-q", "origin", "main")
+    head = git(work, "rev-parse", "origin/t/X-02-b").strip()
+    idle = {"id": "a0", "status": "idle", "name": "demo: X-02 fixer PR #7"}
+    env["FAKE_LS"] = json.dumps([idle, {"id": "a1", "status": "running", "name": name}])
+    out, log = run(work, env, "t/X-02-b")
+    assert "PASEO send a1 --no-wait --behavior queue" in log and "git merge origin/main" in log, out
+    assert "PASEO run" not in log and f"demo:conflict-told {head}" in log
+    git(work, "fetch", "-q", "origin")
+    assert git(work, "rev-parse", "origin/t/X-02-b").strip() == head
+    env["COMMENTS"] = json.dumps([{"body": f"told <!-- demo:conflict-told {head} -->"}])
+    out, log = run(work, env, "t/X-02-b")
+    assert "leaving it" in out and "PASEO send" not in log and "PASEO run" not in log, out
+
+
+def test_conflict_goes_to_the_idle_agent_else_a_fixer(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    branch_off(work, "t/X-02-b", "a.txt", "line1\nBRANCH\nline3\n")
+    commit(work, "a.txt", "line1\nMAIN\nline3\n", "main edits same line")
+    git(work, "push", "-q", "origin", "main")
+    head = git(work, "rev-parse", "origin/t/X-02-b").strip()
+    env["FAKE_LS"] = json.dumps([{"id": "a1", "status": "idle", "name": "demo: X-02 builder"}])
+    out, log = run(work, env, "t/X-02-b")
+    assert "PASEO send a1" in log and "Resolve every conflict by intent" in log and "PASEO run" not in log, out
+    assert f"demo:conflict-fixer {head}" in log  # once per head, like a new fixer
+    gone = [
+        {"id": "a1", "status": "closed", "name": "demo: X-02 builder"},
+        {"id": "a2", "status": "running", "name": "demo: X-02 reviewer PR #7"},
+        {"id": "a3", "status": "running", "name": "demo: pr71 fixer PR #71"},
+    ]
+    env["FAKE_LS"] = json.dumps(gone)
+    out, log = run(work, env, "t/X-02-b")
+    assert "PASEO run" in log and "You are conflict-pr7 (role: fixer). PR #7" in log and "PASEO send" not in log, out
 
 
 def _graph(work: Path, tasks: list[dict]) -> None:

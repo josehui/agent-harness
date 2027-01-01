@@ -221,6 +221,24 @@ def test_pr_guards_only_red_asks_for_the_label(env: dict[str, str]) -> None:
     assert "1) add director-approved" in msg
 
 
+def test_stall_is_asked_once_per_cause(env: dict[str, str]) -> None:
+    put(env, "FAKE_PRS", [])
+    old = datetime.now(UTC).timestamp() - 3 * 3600
+    st = Path(env["HOME"], ".demo/state")
+    (st / "main-red").write_text(f"{int(old)} red\n")
+    (msg,) = run(env)[1]
+    assert "stall: main CI is red for 180 min" in msg and 'reply "main-red <option>' in msg
+    answered(env)
+    assert run(env)[1] == []  # still red, minutes later: same cause
+    (st / "waiting-prs.json").write_text(json.dumps({"7": {"since": old, "cause": "", "note": "merge conflict"}}))
+    (msg,) = run(env)[1]
+    assert "(1)" in msg and "#7 green and approved" in msg and "Loop log: merge conflict" in msg
+    answered(env)
+    (st / "waiting-prs.json").write_text(json.dumps({"7": {"since": old, "cause": "", "note": "draft"}}))
+    (msg,) = run(env)[1]
+    assert "(1)" in msg and "Loop log: draft" in msg  # another cause: a new ask
+
+
 def test_main_untested_only_when_old_and_no_run_going(env: dict[str, str]) -> None:
     mark = Path(env["HOME"], ".demo/state/main-untested")
     put(env, "FAKE_PRS", [])

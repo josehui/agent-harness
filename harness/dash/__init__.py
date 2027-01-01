@@ -189,6 +189,44 @@ def _agents(raw: list[dict], project: str) -> list[dict]:
     return out
 
 
+MAIN_RED = "main is red"  # automerge.sh's blocked_reason
+
+
+def stall_needs(d: Path, minutes: int, now: float, log: Callable[[], list[str]], repo: str) -> list[dict]:
+    """What no other rule reports: main not green, or green approved PRs unmerged, for `minutes`. One entry per cause.
+
+    d/main-red = "<epoch> <red|infra>" (main_ci_state); d/waiting-prs.json = {PR: {since, cause, note}} (automerge.sh).
+    """
+    mark, wp = d / "main-red", d / "waiting-prs.json"
+    waiting = json.loads(wp.read_text()) if wp.exists() else {}
+    out: list[dict] = []
+    red = mark.read_text().split() if mark.exists() else []
+    if red and now - int(red[0]) >= minutes * 60:
+        said = [m[1] for ln in log() if (m := re.search(r"\] ((?:red-main|main fixer): .*)", ln))]
+        held = ", ".join(f"#{n}" for n, w in waiting.items() if w["cause"] == MAIN_RED)
+        why = f"main CI is {red[1]} for {int(now - int(red[0])) // 60} min" + (f", holding {held}" if held else "")
+        why += f". Loop log: {said[-1]}" if said else ""
+        out.append({"kind": "stall", "cause": MAIN_RED, "ref": "main-red", "url": f"{repo}/actions", "why": why})
+        waiting = {n: w for n, w in waiting.items() if w["cause"] != MAIN_RED}
+    groups: dict[str, list[str]] = {}
+    for n, w in waiting.items():
+        if now - w["since"] >= minutes * 60:
+            groups.setdefault(w["cause"] or f"#{n}: {w['note']}", []).append(n)
+    for cause, prs in groups.items():
+        w = waiting[prs[0]]
+        out.append(
+            {
+                "kind": "stall",
+                "cause": cause,
+                "ref": f"#{prs[0]}",
+                "url": f"{repo}/pull/{prs[0]}",
+                "why": f"{', '.join(f'#{n}' for n in prs)} green and approved, not merged for "
+                f"{int(now - w['since']) // 60} min. Loop log: {w['note']}",
+            }
+        )
+    return out
+
+
 def collect(
     runner: Runner = run,
     log_path: Path | None = None,
@@ -198,6 +236,7 @@ def collect(
     untested_path: Path | None = None,
     launch_path: Path | None = None,
     requests_path: Path | None = None,
+    stall_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Assemble dashboard state. Each source failing lands in state['errors'][source]."""
     errors: dict[str, str] = {}
@@ -345,7 +384,7 @@ def collect(
         {
             "kind": "needs-human",
             "pr": p["number"],
-            "why": "labelled needs-human: CI fixes or review rounds ran out",
+            "why": "labelled needs-human: CI fixes or review rounds ran out, or a relay led nowhere",
         }
         for p in prs
         if "needs-human" in p["labels"]
@@ -384,6 +423,14 @@ def collect(
         ]
 
     needs += source("launch_failures", launch_needs, [])
+    sd = stall_dir or Path.home() / f".{cfg.project.name}" / "state"
+    needs += source(
+        "stalls",
+        lambda: stall_needs(
+            sd, cfg.loop.stall_minutes, time.time(), lambda: looplog.tail(log_path, 65536)[0], state["repo_url"]
+        ),
+        [],
+    )
     # requests.sh: `<project>-request` issues the triage agent left untriaged, or labelled needs-director
     rp = requests_path or Path.home() / f".{cfg.project.name}" / "state" / "requests.json"
     req = source("requests", lambda: json.loads(rp.read_text()) if rp.exists() else {}, {})

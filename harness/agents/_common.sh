@@ -13,10 +13,10 @@ if [[ -n "${HARNESS_CONFIG:-}" && ! -f "$HARNESS_CONFIG" ]]; then
 fi
 hcfg() { "$REPO_ROOT/scripts/harness" config --file "${HARNESS_CONFIG:-$REPO_ROOT/.harness.toml}" --get "$1"; }
 # Every key the loop needs, in one `harness config` call (NUL-separated: a command may span lines).
-PROJECT=""; PROMPTS_REL=""; _root=""; CI_WORKFLOW=""; CHECK_CMD=""; CHECK_CI_CMD=""; CHECK_PRE_PUSH_CMD=""
-{ for _k in PROJECT PROMPTS_REL _root CI_WORKFLOW CHECK_CMD CHECK_CI_CMD CHECK_PRE_PUSH_CMD; do IFS= read -r -d '' "$_k"; done; } < <(
+PROJECT=""; PROMPTS_REL=""; _root=""; CI_WORKFLOW=""; CHECK_CMD=""; CHECK_CI_CMD=""; CHECK_PRE_PUSH_CMD=""; RELAY_RETRY_MIN=""
+{ for _k in PROJECT PROMPTS_REL _root CI_WORKFLOW CHECK_CMD CHECK_CI_CMD CHECK_PRE_PUSH_CMD RELAY_RETRY_MIN; do IFS= read -r -d '' "$_k"; done; } < <(
   "$REPO_ROOT/scripts/harness" config --file "${HARNESS_CONFIG:-$REPO_ROOT/.harness.toml}" --json \
-  | python3 -c "import json,sys;c=json.load(sys.stdin);p,k=c['project'],c['check'];print(p['name'],c['prompts']['dir'],p['paseo_root'],k['workflow'],k['cmd'],k['ci_cmd'],k['pre_push_cmd'],sep='\0',end='\0')"
+  | python3 -c "import json,sys;c=json.load(sys.stdin);p,k=c['project'],c['check'];print(p['name'],c['prompts']['dir'],p['paseo_root'],k['workflow'],k['cmd'],k['ci_cmd'],k['pre_push_cmd'],c['loop']['relay_retry_minutes'],sep='\0',end='\0')"
 ) || true
 [[ -n "$PROJECT" ]] || _cfg_die "project.name is empty" "set [project] name in ${HARNESS_CONFIG:-$REPO_ROOT/.harness.toml}"
 # PROMPTS_REL: repo-relative, as used in agent prompts
@@ -162,6 +162,14 @@ reviewer_running_for_pr() {  # true if a reviewer agent for PR #$1 is running (o
     >/dev/null 2>&1
 }
 
+pr_agents() {  # pr_agents <PR> [task] → JSON list of live agents working on the PR (never reviewers), busy ones first
+  # by name (every launcher writes "<project>: <ID|prN> <role> … PR #N …") or by label pr=N
+  paseo_ls_all 2>/dev/null | jq -c --arg pr "$1" --arg t "$PROJECT: ${2:-none} " \
+    '[.[] | select(.status != "closed" and .status != "error") | (.name // "") as $n
+      | select(($n | startswith($t)) or ($n + " " | contains("PR #" + $pr + " ")) or .labels.pr == $pr)
+      | select($n | test("reviewer") | not)] | sort_by(.status == "idle")' 2>/dev/null || echo '[]'
+}
+
 main_test_run() {  # "<id> <conclusion> <attempt>" of the newest completed main run that ran the tests, or ""
   # a graph-only push skips the `ci` job and concludes success; that must not hide a red main.
   # only a *successful* run with `ci` skipped is graph-only; skipped because `changes` failed (checkout) counts.
@@ -178,7 +186,15 @@ main_test_run() {  # "<id> <conclusion> <attempt>" of the newest completed main 
 # jq predicate on one job: it failed before any of our steps ran (no steps, `Set up job` / checkout failed,
 # or no step failed at all = runner lost). Example: 'repository not found' at checkout.
 INFRA_JOB_JQ='(.steps | length == 0) or ([.steps[] | select(.conclusion == "failure")][0].name // "Set up job" | test("^(Set up job|Run actions/checkout)"))'
-main_ci_state() {  # green | red | infra | rerun | unknown — newest completed main CI run that ran the tests
+main_ci_state() {  # _main_ci_state + since when main is not green: $SWITCH_DIR/main-red = "<epoch> <red|infra>" (stall alarm)
+  local s since f="$SWITCH_DIR/main-red"; s=$(_main_ci_state)
+  case "$s" in
+    red|infra) since=$(cut -d' ' -f1 "$f" 2>/dev/null || true); mkdir -p "$SWITCH_DIR"; echo "${since:-$(date +%s)} $s" >"$f" ;;
+    green) rm -f "$f" ;;
+  esac
+  echo "$s"
+}
+_main_ci_state() {  # green | red | infra | rerun | unknown — newest completed main CI run that ran the tests
   # infra = the run failed before any step of ours ran (no runner, Actions minutes/billing, outage, checkout).
   # That's not broken code: nobody should be sent to "fix" it. It gets the
   # one re-run first. cancelled = never completed: one re-run, then unknown, never green.

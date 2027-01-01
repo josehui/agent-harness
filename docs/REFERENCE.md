@@ -17,7 +17,9 @@ except `init`, `upgrade` and `install-skill`, so your version and CI's never dis
 | `demo.cmd` | empty | optional end-to-end demo |
 | `prompts.dir` | `agents/prompts` | `<role>.md` here replaces a built-in prompt |
 | `policy.file` | `config/merge_policy.toml` | |
-| `project.paseo_root`, `project.timezone`, `agents.*`, `loop.*`, `dashboard.*` | see `harness/config.py` | fleet |
+| `loop.relay_retry_minutes` | `60` | a relayed CHANGES with no new commit and no running agent is relayed once more after this long; after as long again the PR becomes `needs-human` |
+| `loop.stall_minutes` | `120` | main not green, or a green and approved PR unmerged, for this long: one entry per cause in "Needs you", sent once |
+| `project.paseo_root`, `project.timezone`, `agents.*`, `dashboard.*` | see `harness/config.py` | fleet |
 
 `HARNESS_CONFIG=<file>` points elsewhere. Unknown keys warn, wrong types fail.
 
