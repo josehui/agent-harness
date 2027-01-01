@@ -156,6 +156,7 @@ def _task_args(name: str, body: dict) -> dict:
 def _stop_task(tid: str, runner: Runner) -> tuple[int, dict]:
     """Stop every non-closed agent labelled task=<tid>, then set the task back to todo."""
     agents = json.loads(runner([*config.local_runner(), "ls", "-g", "--label", f"task={tid}", "--json"]) or "[]")
+    agents = config.own_agents(agents, graph._cfg.project.name)  # another project can have a task with this id
     live = [a["id"] for a in agents if a.get("status") not in ("closed", "error")]
     for aid in live:
         runner([*config.local_runner(), "archive", "--force", aid])

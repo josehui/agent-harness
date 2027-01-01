@@ -365,6 +365,15 @@ def test_placement_full_starts_nothing_in_dispatch(fx: dict) -> None:
     assert r.stdout.strip().endswith("NOHOST") and "full" in r.stdout
 
 
+def test_placement_counts_only_this_projects_agents(fx: dict) -> None:
+    other = [{"id": str(i), "name": f"other: X-0{i} builder", "status": "running"} for i in (1, 2)]
+    agents(fx, "a", other)  # a's 2 slots
+    agents(fx, "b", [{"id": "3", "name": "demo: X-03 builder", "status": "running"}])
+    hs = hc.Hosts(fx["policy"], "demo")
+    assert hs.pick("builder") == ("a", "")
+    assert hs.view(*hs.poll())[0]["running"]["builder"] == 0
+
+
 def test_placement_reviewer_prefers_builder_host(fx: dict) -> None:
     agents(fx, "a", [{"id": "1", "name": "demo: X-01 builder", "status": "idle"}])
     hs = hc.Hosts(fx["policy"], "demo")
