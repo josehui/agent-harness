@@ -355,9 +355,16 @@ def test_hosts_from_a_file_outside_git(fx: dict) -> None:
     agents(fx, "a", [{"id": "1", "name": "demo: X-01 builder", "status": "running"}])
     r = sh(fx, 'echo "$HOSTS_ON $BUILDER_CAP"; pick_host builder')
     assert r.stdout.split() == ["2", "4", "b"], r.stderr
-    f.write_text("[[host\n")
-    r = sh(fx, "true")
-    assert r.returncode == 2 and "hosts.toml" in r.stderr
+    for bad, says in (
+        (b"[[host\n", "cannot read"),
+        (b"\xff\xfe", "cannot read"),
+        (b'[[agents.host]]\nname = "a"\n', "['agents']"),  # copied from the policy: not "no other machines"
+        (b'[[hosts]]\nname = "a"\n', "['hosts']"),
+        (b'[[host]]\nname = "a"\n', "max_builders"),
+    ):
+        f.write_bytes(bad)
+        r = sh(fx, "true")
+        assert r.returncode == 2 and says in r.stderr, (bad, r.stderr)
     f.write_text("")
     fx["policy"].write_text(tables.replace("[agents]\n", '[agents]\nhosts_file = "~/.demo/hosts.toml"\n', 1))
     with pytest.raises(hc.HarnessConfigError, match="both"):

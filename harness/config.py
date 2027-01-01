@@ -327,24 +327,30 @@ def load_hosts(policy: Path) -> tuple[list[dict], dict]:
         return [], {}
     except tomllib.TOMLDecodeError as err:
         raise HarnessConfigError(f"failed to parse {policy}: {err}", hint="fix the TOML syntax") from err
-    raw = agents.get("host", [])
+    raw, source = agents.get("host", []), "agents.host"
     if ref := agents.get("hosts_file"):
         if raw:
             raise HarnessConfigError("both agents.host and agents.hosts_file are set", hint="keep one")
+        if not isinstance(ref, str):
+            raise HarnessConfigError("agents.hosts_file must be a string", hint='e.g. "~/.<project>/hosts.toml"')
         path = Path(ref).expanduser()
         try:
-            raw = tomllib.loads(path.read_text()).get("host", [])
+            tables = tomllib.loads(path.read_text())
         except FileNotFoundError:
-            pass
-        except (OSError, tomllib.TOMLDecodeError) as err:
+            tables = {}
+        except (OSError, ValueError) as err:  # ValueError: bad TOML or not UTF-8
             raise HarnessConfigError(f"cannot read {path}: {err}", hint="fix it, or remove agents.hosts_file") from err
+        # a misnamed table would read as "no other machines", and their agents as gone
+        if unknown := sorted(set(tables) - {"host"}):
+            raise HarnessConfigError(f"{path}: unknown key(s) {unknown}", hint="write each machine as [[host]]")
+        raw, source = tables.get("host", []), f"{path}: host"
     if not isinstance(raw, list):
-        raise HarnessConfigError("agents.host must be an array of tables", hint="use [[agents.host]]")
+        raise HarnessConfigError(f"{source} must be an array of tables", hint="use [[...]], one per machine")
     hosts: list[dict] = []
     for i, h in enumerate(raw):
-        where = f"agents.host[{i}]"
+        where = f"{source}[{i}]"
         if not isinstance(h, dict):
-            raise HarnessConfigError(f"{where} must be a table", hint="use [[agents.host]]")
+            raise HarnessConfigError(f"{where} must be a table", hint="use [[...]], one per machine")
         if unknown := sorted(set(h) - HOST_KEYS):
             raise HarnessConfigError(f"{where}: unknown key(s) {unknown}", hint=f"use {sorted(HOST_KEYS)}")
         name = h.get("name")
@@ -362,7 +368,7 @@ def load_hosts(policy: Path) -> tuple[list[dict], dict]:
             # never echo the value: it may be a pasted password
             raise HarnessConfigError(
                 f"host {name}: secret must be a reference 'env:VAR' or 'file:~/.<project>/<file>'",
-                hint="literal secrets are not allowed in git; move the value to an env var or a 0600 file",
+                hint="literal secrets are not allowed here; move the value to an env var or a 0600 file",
             )
         if not isinstance(h.get("allow_unauthenticated", False), bool):
             raise HarnessConfigError(f"host {name}: allow_unauthenticated must be true or false", hint="")
