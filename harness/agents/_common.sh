@@ -308,6 +308,12 @@ only_mine() {  # only_mine <author-login>: true for PRs the loop may act on. Fai
   [[ -n "$me" && "$1" == "$me" ]]
 }
 
+own_comments() {  # stdin = a PR's JSON with .comments → the same with only the repo owner's comments.
+  # On a public repo anyone can write "APPROVE" or "CHANGES: ..." under a PR, or a marker the loop looks for.
+  # Every read of .comments goes through this; an unknown login leaves none.
+  jq -c --arg me "$(my_login)" '.comments = [(.comments // [])[] | select($me != "" and .author.login == $me)]'
+}
+
 # Runtime switches: untracked files that override git config without a PR (git = policy, these = on/off).
 #   touch ~/.<project>/state/pause-automerge   → automerge.sh merges nothing
 #   touch ~/.<project>/state/pause-dispatch    → dispatch.sh starts no builders

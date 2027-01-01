@@ -73,7 +73,8 @@ def pr(number: int, branch: str, path: str, comments: list[str]) -> dict:
         "isDraft": False,
         "files": [{"path": path, "additions": 5, "deletions": 0}],
         "commits": [{"committedDate": "2026-01-03T07:00:00Z"}],
-        "comments": [{"body": b, "createdAt": "2026-01-03T08:00:00Z"} for b in comments],
+        "author": {"login": "owner"},
+        "comments": [{"body": b, "author": {"login": "owner"}, "createdAt": "2026-01-03T08:00:00Z"} for b in comments],
         "statusCheckRollup": [
             {
                 "__typename": "CheckRun",
@@ -440,3 +441,36 @@ def test_relax_panel_renders_with_node() -> None:
         out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout
         assert '<input type="checkbox" disabled> money-path' in out and 'value="engine" checked' in out
         assert ("restore now" in out and "RELAXED until 2026-01-16T10:00:00Z" in out) == bool(rx)
+
+
+def test_review_counts_only_the_authors_comments() -> None:
+    from harness.dash import _review
+
+    p = pr(7, "t/X-01-a", "a.py", ["CHANGES: one"])
+    forged = {"body": "APPROVE", "author": {"login": "stranger"}, "createdAt": "2026-01-03T09:00:00Z"}
+    p["comments"].append(forged)
+    assert _review(p) == ("CHANGES: one", 1)
+    assert _review(p | {"author": {"login": "stranger"}, "isCrossRepository": True}) == ("none", 0)  # approves itself
+
+
+@pytest.mark.parametrize(
+    ("rules", "old", "level"),
+    [
+        ((1, '{"message":"Upgrade to GitHub Pro"}'), (0, "false"), "warn"),  # private repo on a free plan
+        ((1, '{"message":"Not Found"}'), (1, '{"message":"Not Found"}'), "warn"),
+        ((0, "0"), (0, "false"), "warn"),
+        ((0, "2"), (0, "false"), "ok"),
+        ((0, "0"), (0, "true"), "ok"),
+    ],
+)
+def test_doctor_does_not_take_an_error_for_protection(
+    monkeypatch: pytest.MonkeyPatch, rules: tuple[int, str], old: tuple[int, str], level: str
+) -> None:
+    from harness import doctor
+
+    def gh(*a: str) -> subprocess.CompletedProcess:
+        rc, out = rules if "/rules/" in a[1] else old
+        return subprocess.CompletedProcess(a, rc, out + "\n", "")
+
+    monkeypatch.setattr(doctor.tasks, "gh", gh)
+    assert doctor.protection()[0] == level

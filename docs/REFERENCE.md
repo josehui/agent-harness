@@ -49,6 +49,9 @@ templates you lack. Do not edit `harness/` inside a project: the next upgrade re
 checkout is never touched; settings count once they are on main. Slots, tiers, merge hours and `automerge_enabled` are in
 `config/merge_policy.toml`. Log: `~/.<name>/logs/merge_loop.log`.
 
+The loop acts only on PRs and PR comments by the GitHub account it runs as. A verdict or `CHANGES:` by anyone else,
+collaborators included, is ignored, so on a public repo a stranger cannot approve a PR or instruct an agent.
+
 The loop starts T1 to T3 tasks by itself. A T0 task waits for you: `scripts/agents/dispatch.sh --task <ID>`.
 
 Pause without a commit: `touch ~/.<name>/state/pause-dispatch` or `pause-automerge`; remove the file to resume.

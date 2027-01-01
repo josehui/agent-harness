@@ -101,7 +101,9 @@ def protection() -> tuple[str, str, str]:
     old = tasks.gh("api", f"repos/{{owner}}/{{repo}}/branches/{graph.MAIN}", "--jq", ".protected")
     if r.returncode and old.returncode:
         return "warn", "branch protection: cannot read", "gh auth status"
-    if r.stdout.strip() not in ("", "0") or old.stdout.strip() == "true":
+    # a failed call prints GitHub's error on stdout
+    rules = r.returncode == 0 and r.stdout.strip() not in ("", "0")
+    if rules or (old.returncode == 0 and old.stdout.strip() == "true"):
         return "ok", f"{graph.MAIN} is protected (whoever claims tasks needs a bypass to push graph commits)", ""
     fix = "require a PR and the `ci` job; see docs/PROCESS.md in the harness repo for the graph-commit bypass"
     return "warn", f"{graph.MAIN} is not protected: anything with your token can push code to it", fix
