@@ -113,8 +113,8 @@ def in_hours(hours: str, tz: str, now: datetime | None = None) -> bool:
 
 def _review(pr: dict, approved: Path | None = None) -> tuple[str, int]:
     """(latest APPROVE/CHANGES verdict that holds for the head or 'none', number of CHANGES rounds). It holds when it is
-    newer than the last commit, or when automerge.sh recorded that APPROVE for this head in `approved`/<PR> (a rebase
-    that left the PR's own changes alone)."""
+    newer than the last commit, or when automerge.sh recorded that verdict for this head in `approved`/<PR> (a rebase
+    or merge of main that left the PR's own changes alone)."""
     last_commit = (pr.get("commits") or [{}])[-1].get("committedDate", "")
     # Like own_comments in _common.sh: anyone can comment on a public repo. A PR from this repo is by someone who can push.
     author = (pr.get("author") or {}).get("login")
@@ -130,7 +130,7 @@ def _review(pr: dict, approved: Path | None = None) -> tuple[str, int]:
         return "none", rounds
     at = last.get("createdAt", "")
     holds = at > last_commit
-    if not holds and approved and last["body"].startswith("APPROVE") and (f := approved / str(pr["number"])).exists():
+    if not holds and approved and (f := approved / str(pr["number"])).exists():
         holds = f.read_text().split() == [pr.get("headRefOid"), at]
     return (last["body"].split("\n")[0][:40] if holds else "none"), rounds
 
