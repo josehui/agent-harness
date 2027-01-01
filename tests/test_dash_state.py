@@ -459,6 +459,12 @@ def test_review_counts_only_the_authors_comments() -> None:
     assert _review(p | {"author": {"login": "stranger"}, "isCrossRepository": True}) == ("none", 0)  # approves itself
 
 
+def test_an_approve_older_than_the_last_commit_does_not_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(PRS[0], "commits", [{"committedDate": "2026-01-03T09:00:00Z"}])  # pushed after the APPROVE
+    p7 = next(p for p in dash.open_prs(canned) if p["number"] == 7)
+    assert dash._review(p7) == ("none", 0)
+
+
 @pytest.mark.parametrize(
     ("rules", "old", "level"),
     [
