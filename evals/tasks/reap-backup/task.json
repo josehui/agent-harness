@@ -1,0 +1,13 @@
+{
+  "base": "2beb6f4",
+  "solution": "4b3bbb3",
+  "title": "Finished worktrees are backed up and archived",
+  "why": "reap.sh keeps a worktree whose unpushed commits differ from the squash commit of its merged PR. Reviewer and fixer copies nearly always differ, so finished workspaces pile up forever.",
+  "acceptance": [
+    "when the PR of a clean worktree's branch is merged, unpushed commits no longer keep the workspace: reap.sh pushes its HEAD to origin as refs/archive/<branch>/<first 12 characters of the commit> and then archives the workspace",
+    "if that push fails the workspace stays",
+    "a worktree with uncommitted changes, with unpushed commits and no merged PR, or with a detached HEAD and unpushed commits stays and is not pushed",
+    "--dry-run pushes and archives nothing"
+  ],
+  "verify": "uv run pytest -q -n 4 tests/test_contracts_loop.py tests/test_agent_shell.py"
+}

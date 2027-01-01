@@ -74,6 +74,6 @@ on the result, and commits only if they pass.
 - [docs/RESEARCH.md](docs/RESEARCH.md): what the labs published in 2026 and what changed here because of it
 - [docs/REFERENCE.md](docs/REFERENCE.md): configuration, the loop, other agents, the dashboard
 
-Develop: `uv sync && bash scripts/check.sh`.
+Develop: `uv sync && bash scripts/check.sh`. `evals/run.py -h` measures a builder prompt on finished tasks from this repo.
 
 License: [MIT](LICENSE).

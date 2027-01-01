@@ -1,0 +1,12 @@
+{
+  "base": "4869823",
+  "solution": "8e71eff",
+  "title": "A reviewer's CHANGES on a draft PR reaches an agent",
+  "why": "automerge.sh answers `wait` for every draft, so a reviewer's CHANGES on a draft sits unanswered when no builder is live.",
+  "acceptance": [
+    "a draft PR whose newest verdict is CHANGES, newer than its last commit, goes to fix_feedback.sh like any other PR: an idle builder gets the findings, without a live builder a fixer starts, a running builder is left alone",
+    "one verdict is relayed once",
+    "while its CI is still pending, or with any other verdict or none, a draft waits as before; a draft is never merged, rebased or sent to a reviewer"
+  ],
+  "verify": "uv run pytest -q -n 4 tests/test_loop_waste.py"
+}

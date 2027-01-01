@@ -1,0 +1,12 @@
+{
+  "base": "a9ba677",
+  "solution": "1249678",
+  "title": "A clean rebase is pushed when the host has no test turn free",
+  "why": "The check can print `check NOT FINISHED` when another test run holds the host's turn. rebase.sh then throws the clean rebase away and tries again on the next pass, for hours on a busy host. CI on the PR tests the pushed head anyway.",
+  "acceptance": [
+    "when git rebases a conflicting PR without help and the check prints `check NOT FINISHED`, rebase.sh pushes the rebase and starts no agent",
+    "a PR is pushed at most once for the same commit of main, also when its old head comes back; once main moves it may be pushed again",
+    "a check that runs and fails still pushes nothing and hands the PR to a fixer, and so does a conflict git cannot resolve"
+  ],
+  "verify": "uv run pytest -q -n 4 tests/test_rebase.py"
+}
