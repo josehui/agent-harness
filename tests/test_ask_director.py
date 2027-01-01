@@ -126,7 +126,7 @@ def answered(env: dict[str, str]) -> None:
 def test_batch_to_inbox_only_short_lines_decided_tasks_skipped(env: dict[str, str]) -> None:
     out, (msg,), started = run(env)
     assert started == [] and msg.startswith("ib-1 --no-wait --behavior queue demo loop: waiting on you (3):")
-    assert 'PR #7 "policy tweak": reviewer APPROVE, CI green. Options: 1) merge it' in msg
+    assert '1. Merge PR #7 "policy tweak": reviewer APPROVE, CI green. Options: 1) merge it' in msg
     assert "request #9: Paid source? 1. yes 2. no" in msg and "https://github.com/o/r/issues/9" in msg
     # only the last note segment, never the history; H-03 was decided by the Director and has not moved since
     assert 'task H-02 "stuck" (needs-human): 3 review rounds.' in msg and "old" not in msg and "H-03" not in msg
@@ -205,11 +205,33 @@ def test_answered_closes_the_batch_when_the_clock_stepped_back(env: dict[str, st
     assert "(1)" in msg and "PR #7" in msg
 
 
-def test_relaxed_merges_one_item(env: dict[str, str]) -> None:
+def test_relaxed_merges_are_not_asked(env: dict[str, str]) -> None:
     put(env, "FAKE_RELAXED", [{"number": n, "title": "", "url": "", "mergedAt": "x"} for n in (11, 12, 13)])
     (msg,) = run(env)[1]
-    assert msg.count("merged while relaxed") == 1 and "3 PRs merged while relaxed" in msg
-    assert "1) all fine 2) list the ones to revert" in msg and "(4)" in msg
+    assert "relaxed" not in msg and "(3)" in msg
+
+
+def test_parked_task_is_not_asked_until_it_has_a_new_note(env: dict[str, str]) -> None:
+    gp = Path(env["HOME"]).parent / "graph.json"
+    g = json.loads(gp.read_text())
+    t = g["tasks"][1]
+    t["notes"] += " | needs-human: parked: until H-09 is done"
+    gp.write_text(json.dumps(g))
+    (msg,) = run(env)[1]
+    assert "H-02" not in msg and "(2)" in msg
+    answered(env)
+    t["notes"] += " | needs-human: H-09 is done. Director: run the demo"
+    gp.write_text(json.dumps(g))
+    (msg,) = run(env)[1]
+    assert '1. Do task H-02 "stuck" (needs-human): run the demo (H-09 is done.).' in msg
+
+
+def test_do_not_merge_pr_is_not_offered_as_ready(env: dict[str, str]) -> None:
+    p = pr("a")
+    p["labels"].append({"name": "do-not-merge"})
+    put(env, "FAKE_PRS", [p])
+    (msg,) = run(env)[1]
+    assert 'Release or close PR #7 "policy tweak": do-not-merge is set' in msg and "1) leave it" in msg
 
 
 @pytest.mark.parametrize(
@@ -226,7 +248,7 @@ def test_pr_guards_only_red_asks_for_the_label(env: dict[str, str]) -> None:
     p["statusCheckRollup"].append({"name": "pr-guards", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:31:00Z"})
     put(env, "FAKE_PRS", [p])
     (msg,) = run(env)[1]
-    assert "CI green except pr-guards: needs your director-approved label" in msg
+    assert "Add director-approved to PR #7" in msg and "CI green except pr-guards: needs your label" in msg
     assert "1) add director-approved" in msg
 
 

@@ -51,7 +51,7 @@
   <div id="relaxbanner" role="alert" hidden></div>
 </header>
 <main>
-  <section class="wide" id="needs"><h2>Needs you</h2><div id="needlist" class="mut">nothing</div><div id="errors"></div></section>
+  <section class="wide" id="needs"><h2>Needs you <span id="needcount" class="pill red" hidden></span></h2><div id="needlist" class="mut">nothing</div><div id="errors"></div></section>
   <section class="wide" id="relax"><h2>Relax Director lane</h2><div id="relaxctl" class="mut">loading…</div></section>
   <section class="wide"><details id="dagbox"><summary><h2 style="display:inline">Task DAG</h2></summary><div id="mtabs" role="tablist" aria-label="milestones"></div><div id="dag" class="mut">loading…</div></details></section>
   <section><h2>Pull requests</h2>
@@ -225,11 +225,27 @@ function relaxHtml(S) {
     <p><label>hours <input id="rxh" type="number" min="1" max="${max}" value="12" aria-label="hours (max ${max})"></label>
       <button id="rxset" data-rx="1">${rx ? "replace" : "relax"}</button></p>
     <p class="mut">PRs whose director lane comes only from ticked rules merge on reviewer APPROVE + green CI (fast-lane doesn't count),
-      get label merged-relaxed + a comment, and show under "Needs you" as "merged while relaxed". T0 tasks stay director. Max ${max} h; expires by itself.</p>`;
+      get label merged-relaxed + a comment, and are listed in one row below "Needs you" until you clear them. T0 tasks stay director. Max ${max} h; expires by itself.</p>`;
 }
 // relaxHtml:end
 
+// needsHtml:begin (pure: tests render it with node)
+function needsHtml(S) {
+  const task = (id) => `<a href="#" data-task="${esc(id)}">${esc(id)}</a>`;
+  const link = (n) => n.at ? `${esc(n.kind)} (${esc(new Date(n.at).toLocaleTimeString())})` : n.pr ? prLink(n.pr) : n.task ? task(n.task)
+    : `<a href="${esc(n.issue && S.repo_url ? `${S.repo_url}/issues/${n.issue}` : n.url || "#")}" target="_blank">${n.issue ? "issue #" + esc(n.issue) : esc(n.ref || n.kind)}</a>`;
+  const needs = S.needs_you || [], parked = S.parked || [], rel = S.relaxed_merged || [];
+  return (needs.map((n) => `<div title="${esc(n.kind)}"><b>${esc(n.do)}</b> ${link(n)} — ${esc(n.why)}</div>`).join("") || "nothing") +
+    (rel.length ? `<details id="relaxedbox"><summary>${rel.length} PR${rel.length > 1 ? "s" : ""} merged while relaxed
+      <button data-clear-relaxed title="remove the label merged-relaxed from these PRs">clear all</button></summary>${rel.map((p) => `<div>${prLink(p.number)} ${esc(p.title)}</div>`).join("")}</details>` : "") +
+    (parked.length ? `<details id="parkedbox"><summary>Parked (${parked.length})</summary>${parked.map((t) => `<div>${task(t.task)} — ${esc(t.why)}</div>`).join("")}</details>` : "");
+}
+// needsHtml:end
+
 function render() {
+  const count = S.needs_you.length;
+  document.title = `${count ? `(${count}) ` : ""}${S.project || "harness"} dash`;
+  $("needcount").textContent = count; $("needcount").hidden = !count;
   $("project").textContent = S.project || "harness";
   $("mbars").innerHTML = S.milestones.filter((m) => m.total).map((m) =>
     `<span title="${m.done}/${m.total} done">${esc(m.id)} <span class="bar"><i style="width:${(100 * m.done / m.total).toFixed(0)}%"></i></span> ${m.done}/${m.total}</span>`).join(" ");
@@ -251,8 +267,9 @@ function render() {
   $("updated").textContent = "updated " + new Date(S.collected_at).toLocaleTimeString();
   const a = S.asks || {};
   $("asks").textContent = !a.on ? "inbox off" : `inbox ${a.agent ? a.agent.slice(0, 8) : "not started"}${a.host ? "@" + a.host : ""}: ${a.open_since ? `${a.items} item(s) open since ${new Date(a.open_since).toLocaleString()}` : "no open batch"}${a.failing_since ? ", send FAILING since " + new Date(a.failing_since).toLocaleTimeString() : ""}`;
-  $("needlist").innerHTML = S.needs_you.length ? S.needs_you.map((n) =>
-    `<div>${esc(n.kind)}: ${n.at ? esc(new Date(n.at).toLocaleTimeString()) : n.pr ? prLink(n.pr) : n.task ? `<a href="#" data-task="${esc(n.task)}">${esc(n.task)}</a>` : `<a href="${esc(n.issue && S.repo_url ? `${S.repo_url}/issues/${n.issue}` : n.url || "#")}" target="_blank">${n.issue ? "issue #" + esc(n.issue) : "run"}</a>`} — ${esc(n.why)}</div>`).join("") : "nothing";
+  const open = [...$("needlist").querySelectorAll("details[open]")].map((d) => d.id);
+  $("needlist").innerHTML = needsHtml(S);
+  for (const id of open) if ($(id)) $(id).open = true;
   $("errors").innerHTML = Object.entries(S.errors || {}).map(([k, v]) => `<div>ERROR ${esc(k)}: ${esc(v)}</div>`).join("");
   $("log").textContent = (S.loop_log || []).join("\n");
   const rx = p.director_relax;
@@ -275,7 +292,7 @@ function renderWaste() {
 }
 const TOKEN = document.querySelector('meta[name="harness-token"]').content;
 async function act(name, pr, body) {
-  const what = body && body.hours !== undefined ? (body.hours ? ` ${body.hours} h for ${body.scope.join(", ")}` : " restore Director lane now") : body && body.role ? ` ${body.role} → ${body.provider || "git value"} ${body.thinking || ""}` : body && body.host ? ` ${body.host} ${JSON.stringify(body.caps)}` : body && body.task ? ` ${body.task}${body.status ? " → " + body.status : ""}` : pr ? " PR #" + pr : "";
+  const what = body && body.prs ? `: remove the label merged-relaxed from ${body.prs.length} PR(s)` : body && body.hours !== undefined ? (body.hours ? ` ${body.hours} h for ${body.scope.join(", ")}` : " restore Director lane now") : body && body.role ? ` ${body.role} → ${body.provider || "git value"} ${body.thinking || ""}` : body && body.host ? ` ${body.host} ${JSON.stringify(body.caps)}` : body && body.task ? ` ${body.task}${body.status ? " → " + body.status : ""}` : pr ? " PR #" + pr : "";
   if (!confirm(`dashboard: ${name}${what}?`)) return;
   $("actres").textContent = `${name}…`;
   try {
@@ -286,6 +303,11 @@ async function act(name, pr, body) {
   } catch (e) { $("actres").textContent = `${name}: ${e}`; }
 }
 document.addEventListener("click", (e) => { const b = e.target.closest("button[data-act]"); if (b && !b.disabled) act(b.dataset.act, b.dataset.pr); });
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("button[data-clear-relaxed]")) return;
+  e.preventDefault();  // inside a <summary>: do not fold
+  act("clear_relaxed", null, { prs: S.relaxed_merged.map((p) => p.number) });
+});
 $("dtset").addEventListener("click", () => {
   const tiers = [...document.querySelectorAll("input.dt:checked")].map((x) => x.value);
   act("set_director_tiers", null, { tiers });

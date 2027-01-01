@@ -15,9 +15,12 @@ Live read-only view of the agent loop: graph, PRs, agents, merge-loop log. Stdli
 - **Header**: project, per-milestone done/total bars, main CI conclusion, loop log freshness, Director inbox
   (agent id, open batch, items). `harness/agents/ask_director.sh` with Paseo, sends "Needs you" items, one batch at a time, to the
   `<project>: Director inbox` Paseo agent; turn it off with `[agents] inbox = false` in `.harness.toml`.
-- **Needs you**: director-lane PRs approved + green (merge them), tasks `blocked`, `needs-human` once their deps are done,
+- **Needs you** (count in the page title; each entry starts with what to do): director-lane PRs approved + green (merge them,
+  or the reason `do-not-merge`), or lacking only `director-approved`; tasks `blocked`, `needs-human` once their deps are done,
   PRs at the CHANGES round limit or labelled `needs-human`; `stall`: main not green, or a green and approved PR
   unmerged, for `loop.stall_minutes` with nothing else asking you; collector errors (`ERROR <source>: ...`) show here too.
+  Folded below it and not counted: **PRs merged while relaxed** (**clear all** removes the label from those listed) and
+  **Parked (n)**, tasks that only wait ([the `parked:` note](REFERENCE.md#tasks)).
 - **Task DAG**: tasks by milestone and status; click a task for acceptance, verify, contract/review links.
 - **Pull requests**: open PRs with merge lane (auto/agent/director), CI verdict, latest review verdict, round.
 - **Agents**: the loop's agents for this project: role, task, status.
@@ -52,8 +55,8 @@ Header → "Director tiers": tick which task tiers need your merge, then **set**
 ## Relax Director lane
 Section "Relax Director lane": tick rules, set hours (1–72), **relax**. Until it expires, a PR whose director lane
 comes only from ticked rules (default: every relaxable one, incl. `plan` PRs) is lane `agent`: reviewer APPROVE +
-green CI, then the loop merges it with label `merged-relaxed` + a comment, and it shows under "Needs you" as
-"merged while relaxed, review when back" until you remove the label. `money-path` and `harness-guards` are greyed:
+green CI, then the loop merges it with label `merged-relaxed` + a comment, and it is listed in the folded row
+"n PRs merged while relaxed" until you remove the label or press **clear all**. `money-path` and `harness-guards` are greyed:
 never relaxable; T0 tasks, `tier:T0`/`needs-human`/`do-not-merge` and test deletions stay director. A header banner
 shows the expiry; **restore now** deletes `~/.<project>/state/director-relax.json`. The loop logs set/expire/each merge.
 CI's `pr-guards` has no switch (floor only). Its protected-path check covers only the never-relaxable rules, so it

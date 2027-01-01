@@ -20,7 +20,6 @@ items: {key: {v, sent}}, pending: {key: v}, last_send, failing_since}.
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 import time
@@ -35,7 +34,6 @@ GRACE_S = 24 * 3600  # an item gone from "Needs you" this long (not a gh hiccup)
 UNTESTED_MIN = 60  # main-untested younger than this, or with a ci run queued / running, is the loop's concern
 REPLY_GAP_S = 30  # the batch itself is a user message in the inbox (sent just before `sent`); a reply comes after
 WHY_MAX = 200
-STATUS_NOTE = re.compile(r"^(todo|claimed|in_review|done|blocked|needs-human): ")
 RUNNING = {"queued", "in_progress", "waiting", "requested", "pending"}
 
 
@@ -48,16 +46,9 @@ def _opts(*o: str) -> str:
 
 
 def _why(text: str) -> str:
-    """The last note segment (graph.py appends ` | <status>: <reason>`), one line, <= WHY_MAX chars."""
-    seg = " ".join(STATUS_NOTE.sub("", text.split(" | ")[-1].strip()).split())
+    """The newest note, one line, <= WHY_MAX chars."""
+    seg = " ".join(graph.newest_note(text).split())
     return seg if len(seg) <= WHY_MAX else seg[: WHY_MAX - 1] + "…"
-
-
-def decided(notes: str) -> bool:
-    """A Director decision ("Director 20yy-…") with no status change after it: parked, not re-asked."""
-    segs = notes.split(" | ")
-    hit = [i for i, x in enumerate(segs) if "Director 20" in x]
-    return bool(hit) and not any(STATUS_NOTE.match(x) for x in segs[hit[-1] + 1 :])
 
 
 def _title(n: int, s: dict) -> str:
@@ -89,25 +80,18 @@ def item(n: dict, s: dict) -> tuple[str, str, str] | None:
         ref, link, ver = f"#{n['pr']}", f"{repo}/pull/{n['pr']}", p.get("head", "")
         what = f'PR #{n["pr"]} "{_title(n["pr"], s)}"'
         opts: tuple[str, ...] = ("close it", "leave it to me", "say what the agents should do")
-        if kind == "merge":  # director lane: asked only once it can merge (or only lacks the label)
-            if not str(p.get("review", "")).startswith("APPROVE") or p.get("mergeable") == "CONFLICTING":
-                return None
-            if p.get("ci") == "green":
-                why, opts = (
-                    "reviewer APPROVE, CI green",
-                    ("merge it", "request changes (say what)", "close it"),
-                )
-            elif p.get("ci_sans_guards") == "green" and "director-approved" not in p.get("labels", []):
-                why = "reviewer APPROVE, CI green except pr-guards: needs your director-approved label"
-                opts = ("add director-approved (then it merges)", "request changes (say what)", "close it")
-            else:
-                return None
+        if kind == "merge":  # dash.merge_ask: listed only once it can merge, or only lacks a label
             ver += f":{p.get('ci')}"
+            if dash.DO_NOT_MERGE in p.get("labels", []):
+                ver += f":{dash.DO_NOT_MERGE}"
+                opts = ("leave it", f"remove the label {dash.DO_NOT_MERGE} and merge it", "close it")
+            elif p.get("ci") == "green":
+                opts = ("merge it", "request changes (say what)", "close it")
+            else:
+                opts = ("add director-approved (then it merges)", "request changes (say what)", "close it")
     elif n.get("task"):
         t = next((t for t in s["tasks"] if t["id"] == n["task"]), {})
-        if kind != "contract" and decided(n["why"]):
-            return None
-        ref, ver = n["task"], n["why"]  # status + its reason (graph notes): a new reason asks again
+        ref, ver = n["task"], n.get("notes") or n["why"]  # every note, not the newest: the same reason again asks again
         link = f"{repo}/pull/{t['pr']}" if t.get("pr") else ""
         what = f'task {ref} "{t.get("title", "")}" ({kind})'
         opts = (
@@ -134,19 +118,8 @@ def item(n: dict, s: dict) -> tuple[str, str, str] | None:
         if kind == "perf-nightly":
             ver = ",".join((s.get("perf_nightly") or {}).get("failed") or [])
     opt = f" Options: {_opts(*opts)}." if opts else ""
-    line = f'{what}: {why}.{opt} {link} — reply "{ref} <option>[: note]"'
+    line = f'{n["do"]} {what}: {why}.{opt} {link} — reply "{ref} <option>[: note]"'
     return f"{kind}:{n.get('cause') or ref}", ver, " ".join(line.split())
-
-
-def relaxed(prs: list[int], repo: str) -> tuple[str, str, str]:
-    """Every PR merged while relaxed as ONE item."""
-    refs = ", ".join(f"#{n}" for n in prs)
-    line = (
-        f"{len(prs)} PRs merged while relaxed ({refs}): review when back. Options: "
-        f"{_opts('all fine', 'list the ones to revert')}. {repo}/pulls?q=is%3Apr+label%3Amerged-relaxed"
-        ' — reply "relaxed <option>[: PR numbers]"'
-    )
-    return "merged-relaxed", ",".join(map(str, prs)), line
 
 
 def plan(s: dict, st: dict, now: float, inbox: str, replied: str = "") -> str:
@@ -172,10 +145,7 @@ def plan(s: dict, st: dict, now: float, inbox: str, replied: str = "") -> str:
         st["pending"] = {}
         return ""
     st["open"] = None
-    needs = s["needs_you"]
-    rows = [r for n in needs if n["kind"] != "merged-relaxed" and (r := item(n, s))]
-    if rel := sorted(n["pr"] for n in needs if n["kind"] == "merged-relaxed"):
-        rows.append(relaxed(rel, s.get("repo_url", "")))
+    rows = [r for n in s["needs_you"] if (r := item(n, s))]
     lines, pending = [], {}
     for key, ver, text in rows:
         if key in pending or (items.get(key) or {}).get("v") == ver:
