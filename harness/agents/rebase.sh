@@ -14,7 +14,7 @@ source "$(dirname "$0")/_common.sh"
 cd "$REPO_ROOT"
 PR="${1:?PR number required}"; DRY=0; [[ "${2:-}" == "--dry-run" ]] && DRY=1
 
-info=$(gh pr view "$PR" --json headRefName,headRefOid,mergeable,isCrossRepository,comments) || exit 0
+info=$(gh pr view "$PR" --json headRefName,headRefOid,mergeable,isCrossRepository,comments | own_comments) || exit 0
 [[ "$(jq -r .mergeable <<<"$info")" == CONFLICTING ]] || { log "rebase: PR #$PR not conflicting"; exit 0; }
 [[ "$(jq -r .isCrossRepository <<<"$info")" == false ]] || { log "rebase: PR #$PR is from a fork, skipping"; exit 0; }
 branch=$(jq -r .headRefName <<<"$info"); head=$(jq -r .headRefOid <<<"$info")

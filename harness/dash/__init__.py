@@ -33,7 +33,7 @@ IDLE_POLL_S = 300  # no page open: a poll starts 2 paseo and 3 gh processes (~0.
 NEEDS_DIRECTOR = "needs-director"  # PR label automerge.sh keeps on PRs waiting for the Director
 PR_FIELDS = (
     "number,title,url,headRefName,headRefOid,baseRefName,labels,mergeable,isDraft,files,commits,comments,"
-    "statusCheckRollup"
+    "statusCheckRollup,author,isCrossRepository"
 )
 ROLES = {"build": "builder", "review": "reviewer", "fix": "fixer", "plan": "planner", "init": "init"}
 
@@ -105,10 +105,17 @@ def in_hours(hours: str, tz: str, now: datetime | None = None) -> bool:
 def _review(pr: dict) -> tuple[str, int]:
     """(latest APPROVE/CHANGES verdict after the last commit or 'none', number of CHANGES rounds)."""
     last_commit = (pr.get("commits") or [{}])[-1].get("committedDate", "")
-    bodies = [c.get("body", "") for c in pr.get("comments", [])]
+    # Like own_comments in _common.sh: anyone can comment on a public repo. A PR from this repo is by someone who can push.
+    author = (pr.get("author") or {}).get("login")
+    own = [
+        c
+        for c in pr.get("comments", [])
+        if author and not pr.get("isCrossRepository") and (c.get("author") or {}).get("login") == author
+    ]
+    bodies = [c.get("body", "") for c in own]
     after = [
         c["body"].split("\n")[0][:40]
-        for c in pr.get("comments", [])
+        for c in own
         if c.get("createdAt", "") > last_commit and re.match(r"^(APPROVE|CHANGES:)", c.get("body", ""))
     ]
     return (after[-1] if after else "none"), sum(b.startswith("CHANGES:") for b in bodies)

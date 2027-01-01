@@ -28,7 +28,7 @@ ALLOWED |= {
 
 
 def pr_view(ci="SUCCESS", verdict="APPROVE", mergeable="MERGEABLE", branch="t/X-05-x", path="harness/policy.py"):
-    comments = [{"body": verdict, "createdAt": "2026-01-03T12:00:00Z"}] if verdict else []
+    comments = [{"body": verdict, "author": {"login": "owner"}, "createdAt": "2026-01-03T12:00:00Z"}] if verdict else []
     return {
         "number": 7,
         "title": "t",
@@ -40,6 +40,7 @@ def pr_view(ci="SUCCESS", verdict="APPROVE", mergeable="MERGEABLE", branch="t/X-
         "isDraft": False,
         "files": [{"path": path, "additions": 1, "deletions": 0}],
         "commits": [{"committedDate": "2026-01-03T11:00:00Z"}],
+        "author": {"login": "owner"},
         "comments": comments,
         "statusCheckRollup": [{"name": "check", "conclusion": ci if ci != "PENDING" else "", "status": "IN_PROGRESS"}],
     }

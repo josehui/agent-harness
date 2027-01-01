@@ -146,9 +146,9 @@ def test_reviewer_running_for_pr_matches_exact_pr_number(env: dict[str, str], tm
 REVIEW = ROOT / "scripts" / "agents" / "review.sh"
 
 FAKE_GH = """#!/usr/bin/env bash
-# `gh pr list` -> $FAKE_PENDING (one PR per line); `gh pr view` -> branch+author JSON / title.
+# `gh pr list` -> $FAKE_PENDING as PRs that only a stranger has "approved"; `gh pr view` -> branch+author JSON / title.
 case "$1 $2" in
-  "pr list") printf '%s\\n' $FAKE_PENDING ;;
+  "pr list") printf '{"number":%s,"comments":[{"author":{"login":"stranger"},"body":"APPROVE"}]}\\n' $FAKE_PENDING ;;
   "pr view") [[ "$*" == *headRefName* ]] \\
     && printf '{"headRefName":"fix/some-branch","author":{"login":"%s"}}\\n' "${FAKE_AUTHOR:-owner}" \\
     || echo "Some PR title" ;;

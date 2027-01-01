@@ -74,7 +74,7 @@ case "${1:-}" in
     # Budget = MAX_REVIEWERS - running, re-checked per PR. Agents just launched with --no-wait
     # may not show as running yet, so also count our own launches against the initial slots.
     SLOTS=$(( REVIEWER_CAP - $(running_with_label reviewer) ))
-    PENDING=$(gh pr list --json number,comments -q '.[] | select([.comments[].body | test("^(APPROVE|CHANGES:)")] | any | not) | .number')
+    PENDING=$(gh pr list --json number,comments -q '.[]' | own_comments | jq 'select([.comments[].body | test("^(APPROVE|CHANGES:)")] | any | not) | .number')
     for PR in $PENDING; do
       if (( LAUNCHED >= SLOTS || $(running_with_label reviewer) >= REVIEWER_CAP )); then
         log "reviewer budget full; PR #$PR waits"; break

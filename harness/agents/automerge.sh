@@ -136,13 +136,13 @@ stop_finished_fixers
 
 # Only the repo owner's PRs (= every agent PR: agents use the Director's gh login). A stranger's PR
 # (if the repo is ever public) gets no reviewer, fixer or merge from the loop.
-me=$(my_login)
+me=$(my_login); export HARNESS_PR_AUTHOR="$me"  # one lookup for this pass and the scripts it starts
 if [[ -n "$ONLY" ]]; then PRS="$ONLY"
 else PRS=$(gh pr list --state open --json number,author -q ".[] | select(.author.login == \"$me\") | .number"); fi
 merged=0; waiting=""  # waiting = "<PR>\t<shared cause or empty>\t<note>" per green, approved, unmerged PR (stall alarm)
 REPO_SLUG=$(git remote get-url origin 2>/dev/null | grep -oE 'github\.com[:/][^/]+/[^/]+$' | sed -E 's#^github\.com[:/]##; s#\.git$##' || true)
 for PR in $PRS; do
-  info=$(gh pr view "$PR" --json headRefName,headRefOid,mergeable,isDraft,commits,comments,labels,statusCheckRollup,author,isCrossRepository)
+  info=$(gh pr view "$PR" --json headRefName,headRefOid,mergeable,isDraft,commits,comments,labels,statusCheckRollup,author,isCrossRepository | own_comments)
   branch=$(jq -r .headRefName <<<"$info")
   cls=$(python3 scripts/merge_policy.py classify --pr "$PR" --json)
   lane=$(jq -r .lane <<<"$cls")

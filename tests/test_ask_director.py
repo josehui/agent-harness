@@ -49,7 +49,8 @@ def pr(head: str, ci: str = "SUCCESS", review: str = "APPROVE ok", n: int = 7) -
         "mergeable": "MERGEABLE",
         "files": [{"path": "config/merge_policy.toml", "additions": 1, "deletions": 0}],
         "commits": [{"committedDate": "2026-01-01T00:00:00Z"}],
-        "comments": [{"body": review, "createdAt": "2026-01-01T01:00:00Z"}],
+        "author": {"login": "owner"},
+        "comments": [{"body": review, "author": {"login": "owner"}, "createdAt": "2026-01-01T01:00:00Z"}],
         "statusCheckRollup": [{"name": "ci", "conclusion": ci, "startedAt": "2026-01-01T00:30:00Z"}],
     }
 

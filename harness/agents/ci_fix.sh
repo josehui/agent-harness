@@ -15,7 +15,7 @@ switch_on pause-dispatch && { log "ci-fix: paused ($SWITCH_DIR/pause-dispatch)";
 switch_on pause-automerge && { log "ci-fix: paused ($SWITCH_DIR/pause-automerge)"; exit 0; }
 MAX_CI_FIXES="${HARNESS_MAX_CI_FIXES:-5}"
 
-info=$(gh pr view "$PR" --json headRefName,headRefOid,comments,statusCheckRollup,author) || exit 0
+info=$(gh pr view "$PR" --json headRefName,headRefOid,comments,statusCheckRollup,author | own_comments) || exit 0
 only_mine "$(jq -r .author.login <<<"$info")" || { log "ci-fix: PR #$PR not by the repo owner; ignoring"; exit 0; }
 branch=$(jq -r .headRefName <<<"$info"); head=$(jq -r .headRefOid <<<"$info")
 task=$(task_of_branch "$branch")

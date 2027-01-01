@@ -252,7 +252,10 @@ def test_real_conflict_starts_one_fixer_per_head(repo: tuple[Path, dict[str, str
     git(work, "fetch", "-q", "origin")
     assert git(work, "rev-parse", "origin/t/X-02-b") == before  # nothing pushed
     head = before.strip()
-    env["COMMENTS"] = json.dumps([{"body": f"started <!-- demo:conflict-fixer {head} -->"}])
+    env["HARNESS_PR_AUTHOR"] = "owner"
+    env["COMMENTS"] = json.dumps(
+        [{"author": {"login": "owner"}, "body": f"started <!-- demo:conflict-fixer {head} -->"}]
+    )
     out, log = run(work, env, "t/X-02-b")
     assert "already started" in out and "PASEO" not in log
 
@@ -272,7 +275,8 @@ def test_conflict_running_agent_is_told_once_and_left_alone(repo: tuple[Path, di
     assert "PASEO run" not in log and f"demo:conflict-told {head}" in log
     git(work, "fetch", "-q", "origin")
     assert git(work, "rev-parse", "origin/t/X-02-b").strip() == head
-    env["COMMENTS"] = json.dumps([{"body": f"told <!-- demo:conflict-told {head} -->"}])
+    env["HARNESS_PR_AUTHOR"] = "owner"
+    env["COMMENTS"] = json.dumps([{"author": {"login": "owner"}, "body": f"told <!-- demo:conflict-told {head} -->"}])
     out, log = run(work, env, "t/X-02-b")
     assert "leaving it" in out and "PASEO send" not in log and "PASEO run" not in log, out
 
@@ -416,7 +420,7 @@ def _cifix(work: Path, env: dict[str, str], comments: list[str], agents: list[di
         "headRefName": "t/X-08-x",
         "headRefOid": "abc1234def",
         "author": {"login": env.get("HARNESS_PR_AUTHOR", "owner")},
-        "comments": [{"body": c} for c in comments],
+        "comments": [{"body": c, "author": {"login": env.get("HARNESS_PR_AUTHOR", "owner")}} for c in comments],
         "statusCheckRollup": [{"name": "ci", "conclusion": "FAILURE", "detailsUrl": "https://ci/run/1"}],
     }
     (b / "gh").write_text(

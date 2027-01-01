@@ -15,7 +15,7 @@ PR="${1:?PR number required}"
 DRY=0; [[ "${2:-}" == "--dry-run" ]] && DRY=1
 MAX_ROUNDS=$(python3 -c "import tomllib;print(tomllib.load(open('config/merge_policy.toml','rb')).get('review',{}).get('max_rounds',3))" 2>/dev/null || echo 3)
 
-info=$(gh pr view "$PR" --json headRefName,comments,author,isDraft,labels)
+info=$(gh pr view "$PR" --json headRefName,comments,author,isDraft,labels | own_comments)
 only_mine "$(jq -r .author.login <<<"$info")" || { log "PR #$PR: not by the repo owner; no fixer"; exit 0; }
 branch=$(jq -r .headRefName <<<"$info")
 verdict_json=$(jq -c '[.comments[] | select(.body | test("^(APPROVE|CHANGES:)"))] | last // {}' <<<"$info")
