@@ -202,6 +202,63 @@ def test_needs_human_waits_for_its_deps(tmp_path: Path) -> None:
     assert all(n.get("task") != "P2-01" for n in s["needs_you"])
 
 
+@pytest.mark.parametrize(
+    ("notes", "ask", "parked"),
+    [
+        ("old | needs-human: key? | blocked: parked: until M1", None, "until M1"),
+        ("needs-human: parked: until M1", None, "until M1"),
+        ("parked: until M1", None, "until M1"),
+        ("parked: until M1 | needs-human: which key?", ("Answer", "which key?"), None),  # the newest note decides
+        ("needs-human: key? | Director 2026-01-01: later", None, "Director 2026-01-01: later"),
+        ("Director 2026-01-01: later | blocked: no key", ("Answer", "no key"), None),
+        ("why it exists | blocked: Built. Director: run steps 1-3", ("Do", "run steps 1-3 (Built.)"), None),
+        ("needs-human: not parked: asks", ("Answer", "not parked: asks"), None),
+        ("", ("Answer", "blocked"), None),
+    ],
+)
+def test_newest_note_asks_or_parks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notes: str, ask: tuple[str, str] | None, parked: str | None
+) -> None:
+    t = GRAPH["tasks"][1] | {"status": "blocked", "notes": notes}
+    monkeypatch.setitem(GRAPH, "tasks", [GRAPH["tasks"][0], t])
+    s = collect(tmp_path)
+    assert [(n["do"], n["why"]) for n in s["needs_you"] if n.get("task") == "H-01"] == ([ask] if ask else [])
+    assert s["parked"] == ([{"task": "H-01", "why": parked}] if parked else [])
+    # its PR at the round limit is the same wait
+    assert [n["pr"] for n in s["needs_you"] if n["kind"] == "rounds"] == ([] if parked else [8])
+
+
+def test_do_not_merge_pr_shows_that_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    held = PRS[0] | {"labels": [{"name": "needs-director"}, {"name": "do-not-merge"}]}
+    monkeypatch.setattr(sys.modules[__name__], "PRS", [held])
+    s = collect(tmp_path)
+    (n,) = [n for n in s["needs_you"] if n.get("pr") == 7]
+    assert n["do"] == "Release or close" and n["why"].startswith("do-not-merge")
+    assert s["prs"][0]["merge_block"] == "do-not-merge"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
+def test_needs_panel_folds_parked_and_relaxed() -> None:
+    page = dash.INDEX.read_text()
+    fn = page.split("// needsHtml:begin")[1].split("// needsHtml:end")[0].split("\n", 1)[1]
+    esc = page.split("const esc = ")[1].split(";\n")[0]
+
+    def html(**st: list[dict]) -> str:
+        js = f"const esc = {esc};\nconst prLink = (n) => `#${{n}}`;\n{fn}\n"
+        js += f"process.stdout.write(needsHtml({json.dumps({'needs_you': [], **st})}));"
+        return subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout
+
+    assert html() == "nothing"
+    out = html(
+        needs_you=[{"kind": "merge", "pr": 7, "do": "Merge", "why": "CI <green>"}],
+        parked=[{"task": "M1-04", "why": "until M1-02"}],
+        relaxed_merged=[{"number": 5, "title": "a"}, {"number": 6, "title": "b"}],
+    )
+    assert "<b>Merge</b> #7 — CI &lt;green&gt;" in out
+    assert "<summary>Parked (1)</summary>" in out and "until M1-02" in out
+    assert out.count("2 PRs merged while relaxed") == 1 and "#5 a" in out and "clear all" in out
+
+
 def test_needs_human_pr_needs_you_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """ci_fix.sh labels a PR needs-human: listed, unless its task (needs-human too) already is."""
     nh = [{"name": "needs-human"}]
@@ -406,7 +463,7 @@ def test_bad_config_exits_2_without_traceback(tmp_path: Path, monkeypatch) -> No
     assert "config" in s["errors"] and len(s["tasks"]) == 2
 
 
-def test_relax_switch_shown_and_relaxed_merges_need_you(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_relax_switch_shown_and_relaxed_merges_listed_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from datetime import UTC, datetime, timedelta
 
     sw = tmp_path / "director-relax.json"
@@ -420,7 +477,7 @@ def test_relax_switch_shown_and_relaxed_merges_need_you(tmp_path: Path, monkeypa
     monkeypatch.setattr(sys.modules[__name__], "RELAXED_MERGED", [{"number": 5, "title": "t", "url": "u"}])
     s = collect(tmp_path)
     assert s["policy"]["director_relax"]["until"] == until
-    assert {"kind": "merged-relaxed", "pr": 5, "why": "merged while relaxed, review when back"} in s["needs_you"]
+    assert [p["number"] for p in s["relaxed_merged"]] == [5] and all(n.get("pr") != 5 for n in s["needs_you"])
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")

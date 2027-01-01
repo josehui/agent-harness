@@ -18,6 +18,7 @@ from typing import Any
 from harness import config, graph, policy
 
 Runner = Callable[[list[str]], str]
+DO_NOT_MERGE = "do-not-merge"  # PR label
 PR_ACTIONS = {"start_review", "relay_fix", "fast_lane", "merge"}
 # Task actions. set_status moves a task between states on origin/main (graph.py status);
 # start_task force-starts a builder (dispatch.sh --task); stop_task stops the task's live agents
@@ -29,9 +30,10 @@ TASK_STATES = {"todo", "blocked", "needs-human", "in_review"}  # never `done` (m
 # set_agent_model: runtime provider/model + thinking per role; applies to agents started after it.
 # set_director_relax: time-boxed (≤ policy.MAX_RELAX_HOURS) switch that lowers scoped director rules to agent;
 # {"hours": 0} restores the floor now. policy.NEVER_RELAX rules are refused.
+# clear_relaxed: remove the label merged-relaxed from the PRs the page listed (one merged since then keeps it).
 ACTIONS = PR_ACTIONS | TASK_ACTIONS | {
     "run_loop", "freeze", "unfreeze", "set_director_tiers", "set_agent_caps", "set_agent_model",
-    "set_director_relax",
+    "set_director_relax", "clear_relaxed",
 }  # fmt: skip
 
 
@@ -79,6 +81,11 @@ def parse_args(name: str, body: Any) -> dict:
         return _model_args(body)
     if name == "set_director_relax":
         return _relax_args(body)
+    if name == "clear_relaxed":
+        prs = body.get("prs")
+        if not isinstance(prs, list) or not prs or not all(type(n) is int and n > 0 for n in prs):
+            raise Refused(400, "prs must be a non-empty list of positive integers")
+        return {"prs": prs}
     if name not in PR_ACTIONS:
         return {}
     pr = body.get("pr")
@@ -211,6 +218,8 @@ def merge_block(pr: dict) -> str | None:
     """Why the Director may not merge this PR row (from dash._prs), or None. Same text for 409 and UI."""
     if pr.get("draft"):
         return "draft PR"
+    if DO_NOT_MERGE in pr.get("labels", []):
+        return DO_NOT_MERGE
     if pr.get("lane") not in ("agent", "director"):
         return f"lane {pr.get('lane')}: merges itself, not via dashboard"
     if pr.get("ci") != "green":
@@ -311,6 +320,10 @@ def _execute(name: str, args: dict, runner: Runner, now: Callable[[], datetime])
         return _set_agent_model(args["role"], args["provider"], args["thinking"])
     if name == "set_director_relax":
         return _set_director_relax(args["hours"], args["scope"], now())
+    if name == "clear_relaxed":
+        for pr in args["prs"]:
+            runner(["gh", "pr", "edit", str(pr), "--remove-label", "merged-relaxed"])
+        return 200, {"output": f"cleared {len(args['prs'])} PR(s)"}
     if name == "set_status":
         cmd = ["python3", "scripts/graph.py", "status", args["task"], args["status"]]
         return 200, {"output": runner(cmd + (["--reason", args["reason"]] if "reason" in args else [])).strip()}

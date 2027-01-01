@@ -69,6 +69,26 @@ def save(g: dict, path: Path | None = None) -> None:
     (path or GRAPH).write_text(json.dumps(g, indent=2) + "\n")
 
 
+# `status --reason` appends ` | <state>: <reason>` to a task's notes
+STATUS_NOTE = re.compile(r"^(todo|claimed|in_review|done|blocked|needs-human): ")
+
+
+def newest_note(notes: str) -> str:
+    return STATUS_NOTE.sub("", notes.split(" | ")[-1].strip())
+
+
+def parked(notes: str) -> str | None:
+    """Why a blocked / needs-human task asks nothing of the Director now, or None if it does: its newest note starts
+    with `parked:`, or a Director decision ("Director 20yy-...") has no status change after it."""
+    note = newest_note(notes)
+    if note.startswith("parked:"):
+        return note.removeprefix("parked:").strip() or "no reason given"
+    segs = notes.split(" | ")
+    hit = [i for i, x in enumerate(segs) if "Director 20" in x]
+    decided = bool(hit) and not any(STATUS_NOTE.match(x) for x in segs[hit[-1] + 1 :])
+    return note if decided else None
+
+
 def tasks_by_id(g: dict) -> dict[str, dict]:
     return {t["id"]: t for t in g["tasks"]}
 

@@ -24,6 +24,7 @@ ALLOWED |= {
     "set_director_relax",
     "set_agent_caps",
     "set_agent_model",
+    "clear_relaxed",
 }
 
 
@@ -457,3 +458,17 @@ def test_set_director_relax_writes_clears_and_refuses(tmp_path, monkeypatch):
     ):
         with pytest.raises(actions.Refused):
             actions.parse_args("set_director_relax", bad)
+
+
+def test_clear_relaxed_removes_the_label_from_the_listed_prs(srv):
+    assert post(srv, "clear_relaxed", b'{"prs": [5, 6]}')[0] == 200
+    edit = ["gh", "pr", "edit"]
+    assert srv.runner.calls == [[*edit, n, "--remove-label", "merged-relaxed"] for n in ("5", "6")]
+
+
+@pytest.mark.parametrize(
+    "body", [b"{}", b'{"prs": []}', b'{"prs": 5}', b'{"prs": ["5"]}', b'{"prs": [0]}', b'{"prs": [true]}']
+)
+def test_clear_relaxed_bad_body_400(srv, body):
+    assert post(srv, "clear_relaxed", body)[0] == 400
+    assert srv.runner.calls == []

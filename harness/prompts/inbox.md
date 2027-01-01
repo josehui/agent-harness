@@ -13,9 +13,8 @@ Each line has a kind, a reference and title, why it waits, numbered options, a l
    - **Request issue:** `gh issue comment <n> --body "/decide <option>: <note>"`, and nothing else.
    - **PR.** Merge: `gh pr merge <n> --squash --delete-branch`. Approve a PR whose only red check is `pr-guards`:
      `gh pr edit <n> --add-label director-approved`. Changes: `gh pr comment <n> --body "CHANGES: <their words>"`, then
-     remove the label `needs-human`. Close: `gh pr close <n> --comment "<why>"`.
-   - **Merged while relaxed.** "All fine": remove the label `merged-relaxed` from each. For the ones to take back, open a
-     PR from `git revert`.
+     remove the label `needs-human`. Merge one held by `do-not-merge`: remove that label first.
+     Close: `gh pr close <n> --comment "<why>"`.
    - **Task:** `scripts/harness graph status <ID> <todo|blocked|needs-human> --reason "Director <date>: <their words>"`.
    - **T0 contract:** on the task branch, under `## Review` in `work/contracts/<ID>.md`, add a line that starts with
      `DIRECTOR APPROVED (<date>: "<their words>")`, or the changes they want. Commit and push.

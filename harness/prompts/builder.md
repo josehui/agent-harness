@@ -28,6 +28,9 @@ make it and record it in the note. Otherwise set the task to `needs-human` or `b
 - you need a secret, an account or money,
 - the work is twice what the task describes.
 
+If the Director has to do something rather than answer, write `Director: <what to do>` in the reason. If the task only
+waits (for a date, another task), start the reason with `parked: until <what>`: it is then not put to the Director.
+
 Write down what you tried, so the next session does not repeat it.
 
 ## Limits

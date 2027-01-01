@@ -39,6 +39,21 @@ labels can only make a PR stricter, except `fast-lane`, which you apply to skip 
 `claimed`, `in_review`, `done`, `blocked` or `needs-human`. A `verify` entry starting with `manual:` is listed for the
 reviewer and not run. `harness graph archive <M> --apply` moves a finished milestone out of the file.
 
+"Needs you" on the dashboard and the Director inbox show the newest note of a `blocked` or `needs-human` task, that is the
+last `graph status --reason`. How it starts decides where it goes:
+
+| Newest note | Shown as |
+|---|---|
+| `parked: <until what>` | not in "Needs you" and not sent; listed with the reason under "Parked (n)" |
+| has `Director <yyyy-mm-dd>` and no status change after it | parked too: it is decided |
+| has `Director: <what to do>` | "Do <task>", with what follows `Director: ` first |
+| anything else | "Answer <task>" and the note |
+
+```bash
+scripts/harness graph status M1-04 blocked --reason "parked: until M1-02 has run for a week"
+```
+A parked task stays parked until its status changes; nothing sets it back to `todo` on that date.
+
 ## Upgrading a repo
 `uv tool install --reinstall <this repo>`, then `harness upgrade` in the project. It replaces `harness/`, the harness
 scripts and the marked section of AGENTS.md. It leaves your config, prompts, workflow, REVIEW.md and gate alone, and lists

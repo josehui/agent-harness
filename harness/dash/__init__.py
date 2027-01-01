@@ -31,6 +31,7 @@ INDEX = Path(__file__).with_name("index.html")
 TASK_LIST_FIELDS = ("id", "milestone", "title", "tier", "deps", "status", "pr", "claimed_by")
 IDLE_POLL_S = 300  # no page open: a poll starts 2 paseo and 3 gh processes (~0.5 s CPU), 4,300 times a day at 20 s
 NEEDS_DIRECTOR = "needs-director"  # PR label automerge.sh keeps on PRs waiting for the Director
+DO_NOT_MERGE = actions.DO_NOT_MERGE
 PR_FIELDS = (
     "number,title,url,headRefName,headRefOid,baseRefName,labels,mergeable,isDraft,files,commits,comments,"
     "statusCheckRollup,author,isCrossRepository"
@@ -155,6 +156,29 @@ def _prs(raw: list[dict], pol: dict, graph_path: Path) -> list[dict]:
     return out
 
 
+def merge_ask(p: dict) -> tuple[str, str] | None:
+    """(what the Director has to do, why) for a PR labelled needs-director; None while it cannot merge anyway."""
+    if not p["review"].startswith("APPROVE") or p["mergeable"] == "CONFLICTING":
+        return None
+    guards = p["ci_sans_guards"] == "green" and "director-approved" not in p["labels"]
+    if p["ci"] != "green" and not guards:
+        return None
+    if DO_NOT_MERGE in p["labels"]:
+        return "Release or close", f"{DO_NOT_MERGE} is set: remove the label when it may merge"
+    if p["ci"] == "green":
+        return "Merge", "reviewer APPROVE, CI green"
+    return "Add director-approved to", "reviewer APPROVE, CI green except pr-guards: needs your label"
+
+
+def task_ask(notes: str) -> tuple[str, str]:
+    """(what the Director has to do, why) from the newest note. `Director: <steps>` in it = steps to run, put first."""
+    note = graph.newest_note(notes)
+    before, mark, steps = note.partition("Director: ")
+    if not mark:
+        return "Answer", note
+    return "Do", f"{steps.strip()} ({before.strip()})" if before.strip() else steps.strip()
+
+
 def throughput(g: dict, prs: list[dict], tiers: list[str] | None) -> dict[str, int]:
     """What limits throughput now: would more agents help? Same overlap rule as `graph.py next`."""
     try:
@@ -213,7 +237,16 @@ def stall_needs(d: Path, minutes: int, now: float, log: Callable[[], list[str]],
         held = ", ".join(f"#{n}" for n, w in waiting.items() if w["cause"] == MAIN_RED)
         why = f"main CI is {red[1]} for {int(now - int(red[0])) // 60} min" + (f", holding {held}" if held else "")
         why += f". Loop log: {said[-1]}" if said else ""
-        out.append({"kind": "stall", "cause": MAIN_RED, "ref": "main-red", "url": f"{repo}/actions", "why": why})
+        out.append(
+            {
+                "kind": "stall",
+                "do": "Look at",
+                "cause": MAIN_RED,
+                "ref": "main-red",
+                "url": f"{repo}/actions",
+                "why": why,
+            }
+        )
         waiting = {n: w for n, w in waiting.items() if w["cause"] != MAIN_RED}
     groups: dict[str, list[str]] = {}
     for n, w in waiting.items():
@@ -224,6 +257,7 @@ def stall_needs(d: Path, minutes: int, now: float, log: Callable[[], list[str]],
         out.append(
             {
                 "kind": "stall",
+                "do": "Look at",
                 "cause": cause,
                 "ref": f"#{prs[0]}",
                 "url": f"{repo}/pull/{prs[0]}",
@@ -270,7 +304,8 @@ def collect(
     state["repo_url"] = source("repo_url", lambda: repo_url(runner, remote), "")
 
     g = source("graph", lambda: graph.load_all(graph_path), {"milestones": [], "tasks": []})
-    tasks = [{k: t.get(k) for k in (*TASK_LIST_FIELDS, "notes")} for t in g.get("tasks", [])]  # notes: needs_you only
+    # notes: for needs_you and parked only
+    tasks = [{k: t.get(k) for k in (*TASK_LIST_FIELDS, "notes")} for t in g.get("tasks", [])]
     state["tasks"] = [{k: t[k] for k in TASK_LIST_FIELDS} for t in tasks]
     state["milestones"] = [
         {"id": m, "total": len(ts), "done": sum(t["status"] == "done" for t in ts)}
@@ -347,12 +382,12 @@ def collect(
         )
         state["main_ci"] = runs[0] if runs else None
         # merged under the relax switch and not yet reviewed (the Director removes the label when done)
-        relaxed_merged = source(
+        state["relaxed_merged"] = source(
             "merged_relaxed",
             lambda: json.loads(
                 runner(
                     ["gh", "pr", "list", "--state", "merged", "--label", "merged-relaxed"]
-                    + ["--limit", "50", "--json", "number,title,url,mergedAt"]
+                    + ["--limit", "200", "--json", "number,title,url,mergedAt"]
                 )  # fmt: skip
             ),
             [],
@@ -360,7 +395,7 @@ def collect(
     else:
         state["agents"], state["main_ci"], state["hosts"] = [], None, []
         state["model_catalog"] = {}
-        relaxed_merged = []
+        state["relaxed_merged"] = []
     state["agent_models"] = source("agent_models", lambda: config_agent_models(policy.POLICY, cfg.project.name), {})
     state["prs"] = prs
     state["throughput"] = throughput(g, prs, pol.get("agents", {}).get("auto_dispatch_tiers"))
@@ -368,29 +403,39 @@ def collect(
     max_rounds = state["policy"]["max_rounds"]
     # Same rule as GitHub: automerge.sh labels a PR needs-director while it waits on the Director.
     needs = [
-        {"kind": "merge", "pr": p["number"], "why": f"{NEEDS_DIRECTOR}: review {p['review']}, CI {p['ci']}"}
+        {"kind": "merge", "pr": p["number"], "do": ask[0], "why": ask[1]}
         for p in prs
-        if NEEDS_DIRECTOR in p["labels"]
+        if NEEDS_DIRECTOR in p["labels"] and (ask := merge_ask(p))
     ]
+    stuck = [t | {"notes": t.get("notes") or t["status"]} for t in tasks if t["status"] in ("blocked", "needs-human")]
+    state["parked"] = [{"task": t["id"], "why": why} for t in stuck if (why := graph.parked(t["notes"])) is not None]
+    parked = {t["task"] for t in state["parked"]}
     done = {t["id"] for t in tasks if t["status"] == "done"}
     needs += [
-        {"kind": t["status"], "task": t["id"], "why": t.get("notes") or t["status"]}
-        for t in tasks
+        {"kind": t["status"], "task": t["id"], "do": ask[0], "why": ask[1], "notes": t["notes"]}
+        for t in stuck
         # a needs-human task waiting on open deps is a reminder for later, not an ask today
-        if t["status"] == "blocked" or (t["status"] == "needs-human" and set(t["deps"] or []) <= done)
+        if t["id"] not in parked and (t["status"] == "blocked" or set(t["deps"] or []) <= done)
+        for ask in [task_ask(t["notes"])]
     ]
     needs += [
-        {"kind": "rounds", "pr": p["number"], "why": f"{p['round']} CHANGES rounds (max {max_rounds})"}
+        {
+            "kind": "rounds",
+            "pr": p["number"],
+            "do": "Say how to go on with",
+            "why": f"{p['round']} CHANGES rounds (max {max_rounds})",
+        }
         for p in prs
-        if p["review"].startswith("CHANGES") and p["round"] >= max_rounds
+        if p["review"].startswith("CHANGES") and p["round"] >= max_rounds and p["task"] not in parked
     ]
     # ci_fix.sh / fix_feedback.sh label a PR needs-human when its CI fixes or review rounds ran out
     # (its task, when it has one, is needs-human too and listed above: one ask, not two)
-    listed = {n["task"] for n in needs if "task" in n}
+    listed = {n["task"] for n in needs if "task" in n} | parked
     needs += [
         {
             "kind": "needs-human",
             "pr": p["number"],
+            "do": "Say how to go on with",
             "why": "labelled needs-human: CI fixes or review rounds ran out, or a relay led nowhere",
         }
         for p in prs
@@ -398,21 +443,20 @@ def collect(
         and p["task"] not in listed
         and not (p["review"].startswith("CHANGES") and p["round"] >= max_rounds)
     ]
-    needs += [
-        {"kind": "merged-relaxed", "pr": p["number"], "why": "merged while relaxed, review when back"}
-        for p in relaxed_merged
-    ]
     pn = state["perf_nightly"] or {}
     if pn.get("status") == "red" and pn.get("streak", 0) >= 2:
         why = f"red {pn['streak']} nights: {', '.join(pn.get('failed') or []) or 'see run'}"
-        needs.append({"kind": "perf-nightly", "issue": pn.get("issue"), "url": pn.get("url"), "why": why})
+        needs.append(
+            {"kind": "perf-nightly", "do": "Look at", "issue": pn.get("issue"), "url": pn.get("url"), "why": why}
+        )
     # written by main_untested_check (merge loop): "<sha> <minutes>"
     up = untested_path or Path.home() / f".{cfg.project.name}" / "state" / "main-untested"
     untested = source("main_untested", lambda: up.read_text().split() if up.exists() else [], [])
     if len(untested) >= 2:
         state["main_untested"] = {"sha": untested[0], "minutes": int(untested[1])}
         why = f"main {untested[0][:7]} has no completed ci run after {untested[1]} min"
-        needs.append({"kind": "main-untested", "url": f"{state['repo_url']}/commit/{untested[0]}", "why": why})
+        url = f"{state['repo_url']}/commit/{untested[0]}"
+        needs.append({"kind": "main-untested", "do": "Look at", "url": url, "why": why})
     # paseo_launch (_common.sh) counts failed launches per agent title; a success removes the title.
     lp = launch_path or Path.home() / f".{cfg.project.name}" / "state" / "launch-failures.json"
 
@@ -421,6 +465,7 @@ def collect(
         return [
             {
                 "kind": "launch",
+                "do": "Fix",
                 "agent": t,
                 "at": f["last"],
                 "why": f"launch failing x{f['count']}: {t} - {f['reason']}",
@@ -441,11 +486,15 @@ def collect(
     # requests.sh: `<project>-request` issues the triage agent left untriaged, or labelled needs-director
     rp = requests_path or Path.home() / f".{cfg.project.name}" / "state" / "requests.json"
     req = source("requests", lambda: json.loads(rp.read_text()) if rp.exists() else {}, {})
-    needs += [{"kind": "request", "issue": n, "why": "untriaged after a triage agent"} for n in req.get("stale", [])]
+    needs += [
+        {"kind": "request", "do": "Answer", "issue": n, "why": "untriaged after a triage agent"}
+        for n in req.get("stale", [])
+    ]
     opts, questions = req.get("options", {}), req.get("questions", {})
     needs += [
         {
             "kind": "request",
+            "do": "Answer",
             "issue": n,
             "why": f"needs a Director decision: {opts.get(str(n), '(no question found)')}"
             " — reply `/decide <n>: note` on the issue",
@@ -497,6 +546,7 @@ def contract_needs(tasks: list[dict], read: Callable[[str], str]) -> list[dict]:
             out.append(
                 {
                     "kind": "contract",
+                    "do": "Sign",
                     "task": t["id"],
                     "why": "T0 contract approved by reviewer: add 'DIRECTOR APPROVED' under ## Review",
                 }
