@@ -155,10 +155,10 @@ def _task_args(name: str, body: dict) -> dict:
 
 def _stop_task(tid: str, runner: Runner) -> tuple[int, dict]:
     """Stop every non-closed agent labelled task=<tid>, then set the task back to todo."""
-    agents = json.loads(runner(["paseo", "ls", "-g", "--label", f"task={tid}", "--json"]) or "[]")
+    agents = json.loads(runner([*config.local_runner(), "ls", "-g", "--label", f"task={tid}", "--json"]) or "[]")
     live = [a["id"] for a in agents if a.get("status") not in ("closed", "error")]
     for aid in live:
-        runner(["paseo", "archive", "--force", aid])
+        runner([*config.local_runner(), "archive", "--force", aid])
     runner(["python3", "scripts/graph.py", "status", tid, "todo", "--reason", "stopped from dashboard"])
     return 200, {"stopped": len(live), "status": "todo"}
 

@@ -4,6 +4,7 @@
 # Night-shift tiers come from [agents].night_tiers (never hard-coded: tier numbering can change).
 source "$(dirname "$0")/_common.sh"
 
+[[ "$RUNNER" == paseo ]] || { echo "ERROR schedules: these are Paseo schedules, and the runner is $RUNNER" >&2; exit 2; }
 DRY=0; TZ_NAME="${HARNESS_TZ:-UTC}"; ONLY=""
 while [[ $# -gt 0 ]]; do
   case "$1" in --dry-run) DRY=1; shift;; --tz) TZ_NAME="$2"; shift 2;; --only) ONLY=",$2,"; shift 2;; *) shift;; esac

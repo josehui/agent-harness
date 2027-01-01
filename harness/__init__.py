@@ -1,6 +1,6 @@
 """Harness: reusable agent and development workflow framework."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from harness.config import (  # noqa: E402
     AgentsConfig,

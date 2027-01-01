@@ -99,6 +99,6 @@ for ID in "${IDS[@]}"; do
        --label role=builder --label "task=$ID" --env "AGENT_ID=$AGENT" "$PROMPT")
   on=$(pick_host builder "$ID") || { log "no host for $ID ($on)"; continue; }
   LAUNCHED_HOSTS+=" $on"
-  if (( DRY )); then echo "[$WT${on:+ @$on}] paseo run ${CMD[*]:0:12} ..."
+  if (( DRY )); then echo "[$WT${on:+ @$on}] agent run ${CMD[*]:0:12} ..."
   elif paseo_launch "$WT" --on "$on" "${CMD[@]}" >/dev/null; then builder_started "$ID" "$AGENT"; log "builder started: $ID ($AGENT) — $WT${on:+ on $on}$RED_NOTE"; fi
 done

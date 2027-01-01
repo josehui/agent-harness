@@ -140,6 +140,7 @@ me=$(my_login)
 if [[ -n "$ONLY" ]]; then PRS="$ONLY"
 else PRS=$(gh pr list --state open --json number,author -q ".[] | select(.author.login == \"$me\") | .number"); fi
 merged=0
+REPO_SLUG=$(git remote get-url origin 2>/dev/null | grep -oE 'github\.com[:/][^/]+/[^/]+$' | sed -E 's#^github\.com[:/]##; s#\.git$##' || true)
 for PR in $PRS; do
   info=$(gh pr view "$PR" --json headRefName,headRefOid,mergeable,isDraft,commits,comments,labels,statusCheckRollup,author,isCrossRepository)
   branch=$(jq -r .headRefName <<<"$info")
@@ -251,7 +252,8 @@ for PR in $PRS; do
       gh label create merged-relaxed --color FBCA04 --description "merged while the Director lane was relaxed" >/dev/null 2>&1 || true
       gh pr edit "$PR" --add-label merged-relaxed >/dev/null 2>&1 || log "WARN could not label PR #$PR merged-relaxed"
     fi
-    if gh pr merge "$PR" --squash --delete-branch >/dev/null 2>&1; then
+    # -R: do not touch local branches; one that is checked out in an agent's worktree makes gh fail after the merge
+    if gh pr merge "$PR" --squash --delete-branch ${REPO_SLUG:+-R "$REPO_SLUG"} >/dev/null 2>&1; then
       merged=$((merged + 1)); log "merged PR #$PR"
       if [[ -n "$relaxed" ]]; then
         log "merged PR #$PR while Director lane relaxed ($relaxed): review when back"

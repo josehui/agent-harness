@@ -42,7 +42,7 @@ class ProjectConfig:
     paseo_root: str = ""
     timezone: str = "UTC"
     graph_file: str = "work/graph.json"
-    main_branch: str = "main"  # core commands honour it; the fleet loop (harness/agents) requires "main"
+    main_branch: str = "main"  # core commands honour it; the loop (harness/agents) requires "main"
 
 
 @dataclass
@@ -77,6 +77,9 @@ class AgentsConfig:
     max_open_director_prs: int = 3
     max_open_prs: int = 5
     inbox: bool = True  # ask_director.sh: waits on the Director go to the "<project>: Director inbox" agent
+    runner: str = "auto"  # local | paseo | auto (paseo when project.paseo_root is set); see harness/runner.py
+    timeout_minutes: int = 240  # built-in runner: an agent still going after this is stopped; 0 = never
+    commands: dict[str, str] = field(default_factory=dict)  # built-in runner: {"<agent>": "<command> {prompt}"}
     director_host: str = ""  # the inbox agent's [[agents.host]] name; "" = the local daemon
 
 
@@ -179,6 +182,10 @@ def _coerce_val(key: str, target_type: Any, val: Any) -> Any:
         if isinstance(val, str) and val.lower() in ("true", "false"):
             return val.lower() == "true"
         _err(key, "bool", type(val).__name__, f"set '{key}' to true or false")
+    if origin is dict:
+        if not isinstance(val, dict) or not all(isinstance(v, str) for v in val.values()):
+            _err(key, "a table of strings", type(val).__name__, f'[{key}] with lines like name = "command"')
+        return val
     if origin is list or target_type is list:
         if not isinstance(val, list):
             _err(key, "list", f"{type(val).__name__} ({val!r})", f"set '{key}' to a list in TOML")
@@ -523,7 +530,14 @@ def _host_env(h: dict, project: str, creds: bool = True) -> dict[str, str]:
 
 
 def _argv(h: dict, args: list[str]) -> list[str]:
-    return ["paseo", "--host", h["paseo"], *args] if h["paseo"] else ["paseo", *args]
+    return ["paseo", "--host", h["paseo"], *args] if h["paseo"] else [*local_runner(), *args]
+
+
+def local_runner() -> list[str]:
+    """`paseo`, or the built-in runner that takes the same arguments."""
+    from harness import runner  # late: runner imports this module
+
+    return runner.base_argv()
 
 
 def _reply(r: subprocess.CompletedProcess) -> Any:
@@ -756,7 +770,7 @@ def list_agents(policy: Path, project: str, runner: Callable[[list[str]], str]) 
     """(agents tagged .host, host rows) for `harness dash`. No host block: the one local `paseo ls`."""
     hosts = Hosts(policy, project)
     if not hosts.hosts:
-        agents = [a | {"host": "local"} for a in json.loads(runner(["paseo", "ls", "-g", "--json"]))]
+        agents = [a | {"host": "local"} for a in json.loads(runner([*local_runner(), "ls", "-g", "--json"]))]
         running = [a for a in agents if a.get("status") == "running"]
         caps = agent_caps(policy, project)["local"]
         return agents, [{"name": "local", "state": "up", "running": _roles(running), "caps": caps}]
@@ -827,7 +841,8 @@ def hosts_main(argv: list[str]) -> int:
             if h is None:
                 raise HarnessConfigError(f"unknown host '{a.host}'", hint="see [[agents.host]]")
             args = a.args[1:] if a.args[:1] == ["--"] else a.args
-            os.execvpe("paseo", _argv(h, args), _host_env(h, a.project, creds=True))
+            argv = _argv(h, args)
+            os.execvpe(argv[0], argv, _host_env(h, a.project, creds=True))
     except HarnessConfigError as err:
         print(f"ERROR hosts: {err.message}", file=sys.stderr)
         if err.hint:

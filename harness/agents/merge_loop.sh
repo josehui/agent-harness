@@ -4,6 +4,7 @@
 # Usage: scripts/agents/merge_loop.sh            run once
 #        scripts/agents/merge_loop.sh --install  add the cron entry, every [loop].interval_minutes (idempotent)
 #        scripts/agents/merge_loop.sh --uninstall
+#        scripts/agents/merge_loop.sh --clone    only make the loop's own clone
 source "$(dirname "$0")/_common.sh"
 cd "$REPO_ROOT"
 
@@ -12,15 +13,26 @@ CRON_TAG="# $PROJECT-merge-loop"
 # working copy. It is fast-forwarded to origin/main on every run.
 LOOP_HOME="${HARNESS_LOOP_HOME:-$HOME/.$PROJECT/loop/$PROJECT}"
 case "${1:-}" in
-  --install)
+  --install|--clone)
     if [[ ! -d "$LOOP_HOME/.git" ]]; then
       mkdir -p "$(dirname "$LOOP_HOME")"
       git clone -q "$(git -C "$REPO_ROOT" remote get-url origin)" "$LOOP_HOME"
+      for k in user.name user.email; do  # an identity set only in this repo: claims and agents commit from the clone
+        v=$(git -C "$REPO_ROOT" config --local "$k" || true); [[ -z "$v" ]] || git -C "$LOOP_HOME" config "$k" "$v"
+      done
     fi
     mkdir -p "$HOME/.$PROJECT/logs"
+    [[ "$1" != --clone ]] || exit 0
     every=$(python3 -c "import tomllib;print(int(tomllib.load(open('$REPO_ROOT/config/merge_policy.toml','rb')).get('loop',{}).get('interval_minutes',5)))" 2>/dev/null || echo 5)
     (( every >= 1 && every <= 60 )) || { log "ERROR merge-loop: interval_minutes must be 1..60 (got $every)"; exit 2; }
-    line="*/$every * * * * cd $LOOP_HOME && PATH=$HOME/.local/bin:$(dirname "$(command -v paseo)"):/usr/bin:/bin bash scripts/agents/merge_loop.sh >> $HOME/.$PROJECT/logs/merge_loop.log 2>&1 $CRON_TAG"
+    # cron starts with an almost empty PATH: keep the directories the tools and agent CLIs are in now
+    path="$HOME/.local/bin"
+    for t in "${RUNNER_CMD[0]}" gh jq node python3 uv $(python3 -m harness.loop agents); do
+      p=$(type -P "$t" || true); p="${p%/*}"
+      [[ -z "$p" || "$p" == */scripts || ":$path:/usr/bin:/bin:" == *":$p:"* ]] || path+=":$p"
+    done
+    path+=":/usr/local/bin:/usr/bin:/bin"
+    line="*/$every * * * * cd $LOOP_HOME && PATH=$path bash scripts/agents/merge_loop.sh >> $HOME/.$PROJECT/logs/merge_loop.log 2>&1 $CRON_TAG"
     # `|| true`: grep -v exits 1 when there are no other lines (e.g. empty crontab) under pipefail
     { crontab -l 2>/dev/null | grep -v "$CRON_TAG" || true; echo "$line"; } | crontab -
     log "installed: every $every min in $LOOP_HOME → ~/.$PROJECT/logs/merge_loop.log"; exit 0 ;;
@@ -84,7 +96,8 @@ if [[ -d "$PASEO_PROJECT_ROOT/.git" && "$PASEO_PROJECT_ROOT" != "$REPO_ROOT" ]];
 fi
 # Self-heal the cron interval if config/merge_policy.toml [loop].interval_minutes changed on main.
 want=$(python3 -c "import tomllib;print(int(tomllib.load(open('config/merge_policy.toml','rb')).get('loop',{}).get('interval_minutes',5)))" 2>/dev/null || echo 5)
-if ! crontab -l 2>/dev/null | grep -q "^\*/$want .*$CRON_TAG"; then
+cron=$(crontab -l 2>/dev/null | grep "$CRON_TAG" || true)  # none: `harness loop run` or once, leave cron alone
+if [[ -n "$cron" && "$cron" != "*/$want "* ]]; then
   bash "$0" --install >/dev/null && log "merge-loop: cron interval updated to every $want min"
 fi
 

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import argparse
 import re
-import shutil
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from harness import docs_check, graph, tasks, verify
+from harness import docs_check, graph, loop, tasks, verify
 from harness.config import HarnessConfigError, load_config_with_warnings
 
 # Capable models over-apply shouted rules (claude.dev "Unhobbling agent harnesses", Dec 2026).
@@ -86,10 +85,13 @@ def checks(offline: bool, quick: bool) -> list[tuple[str, str, str]]:
         add(wf.is_file(), f"CI workflow {cfg.check.workflow}", "set check.workflow in .harness.toml", "error")
         if not offline:
             out.append(protection())
-    if (root / "harness" / "agents").is_dir():
-        for tool in ("jq", "paseo", "flock"):
-            add(shutil.which(tool) is not None, f"fleet: {tool} on PATH", f"install {tool}", "error")
-        add(bool(cfg.project.paseo_root), "fleet: project.paseo_root set", "the checkout registered in Paseo")
+    # An offline check skips the loop: whether it can run is a question about this machine and GitHub, not the repo.
+    if not offline:
+        found = loop.problems()
+        for what, fix in found:
+            add(False, f"loop: {what}", fix)
+        if not found:
+            add(bool(loop.cron_line()), "loop is on", "harness loop start")
     return out
 
 
