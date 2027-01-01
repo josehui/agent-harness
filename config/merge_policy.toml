@@ -69,11 +69,11 @@ auto_revert_on_red_main = true
 
 [agents]
 # Paseo provider/model per role: `paseo provider ls`. A different model for the reviewer sees different bugs.
-builder_provider = "claude"
-reviewer_provider = "claude"
-planner_provider = "claude"
-max_builders = 2
-max_reviewers = 2
+builder_provider = "omp/9router/default"
+reviewer_provider = "omp/9router/sonnet"
+planner_provider = "omp/9router/default"
+max_builders = 1
+max_reviewers = 1
 auto_dispatch_tiers = ["T2", "T3"]
 night_tiers = ["T2", "T3"]
 max_open_director_prs = 3
