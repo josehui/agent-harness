@@ -115,23 +115,59 @@ def test_graph_only_conflict_is_rebased_and_pushed(repo: tuple[Path, dict[str, s
     assert git(work, "merge-base", "--is-ancestor", "origin/main", "origin/t/X-01-a") == ""
     assert '"main"' in git(work, "show", "origin/t/X-01-a:work/graph.json")  # main's graph wins
     assert git(work, "show", "origin/t/X-01-a:b.txt") == "feature\n"
-    assert "PASEO" not in log
+    assert "PASEO run" not in log and "PASEO send" not in log
 
 
-def test_rebase_without_a_test_turn_starts_no_fixer(repo: tuple[Path, dict[str, str]]) -> None:
-    """Another run has the host's test turn: no result, so no push and no fixer; the next pass retries."""
+BUSY = "check:\n\t@echo 'check NOT FINISHED: tests NOT run'; exit 75\n"
+
+
+@pytest.mark.parametrize("graph_conflict", [False, True])
+def test_rebase_without_a_test_turn_is_pushed_once_per_main_head(
+    repo: tuple[Path, dict[str, str]], graph_conflict: bool
+) -> None:
+    """Another run has the host's test turn: ci tests the clean rebase instead. No second push onto the same main."""
     work, env = repo
-    commit(work, "Makefile", "check:\n\t@echo 'check NOT FINISHED: tests NOT run'; exit 75\n", "busy host")
-    commit(work, "work/graph.json", '{"milestones": [], "tasks": []}\n\n', "base")
+    commit(work, "Makefile", BUSY, "busy host")
     git(work, "push", "-q", "origin", "main")
-    branch_off(work, "t/X-01-a", "b.txt", "feature\n")
-    commit(work, "c.txt", "main\n", "main moves")
-    git(work, "push", "-q", "origin", "main")
-    before = git(work, "rev-parse", "origin/t/X-01-a")
+    if graph_conflict:
+        _clean_graph_conflict(work)
+    else:
+        branch_off(work, "t/X-01-a", "b.txt", "feature\n")
+        commit(work, "c.txt", "main\n", "main moves")
+        git(work, "push", "-q", "origin", "main")
+    old = git(work, "rev-parse", "origin/t/X-01-a").strip()
+
     out, log = run(work, env, "t/X-01-a")
-    assert "tests not run" in out and "PASEO run" not in log and "pr comment" not in log, out + log
+    assert "rebased onto main and pushed (tests not run here" in out, out
+    assert "PASEO run" not in log and "pr comment" not in log, log
     git(work, "fetch", "-q", "origin")
-    assert git(work, "rev-parse", "origin/t/X-01-a") == before
+    git(work, "merge-base", "--is-ancestor", "origin/main", "origin/t/X-01-a")
+
+    # the old head is back (an agent pushed over the rebase) and main is the same: wait
+    git(work, "push", "-q", "-f", "origin", f"{old}:refs/heads/t/X-01-a")
+    out, log = run(work, env, "t/X-01-a")
+    assert "already pushed onto main" in out and "PASEO run" not in log, out
+    git(work, "fetch", "-q", "origin")
+    assert git(work, "rev-parse", "origin/t/X-01-a").strip() == old
+
+    commit(work, "d.txt", "main\n", "main moves again")
+    git(work, "push", "-q", "origin", "main")
+    out, _ = run(work, env, "t/X-01-a")
+    assert "rebased onto main and pushed" in out, out
+
+
+def test_real_conflict_without_a_test_turn_still_goes_to_a_fixer(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    commit(work, "Makefile", BUSY, "busy host")
+    git(work, "push", "-q", "origin", "main")
+    branch_off(work, "t/X-02-b", "a.txt", "line1\nBRANCH\nline3\n")
+    commit(work, "a.txt", "line1\nMAIN\nline3\n", "main edits same line")
+    git(work, "push", "-q", "origin", "main")
+    before = git(work, "rev-parse", "origin/t/X-02-b")
+    out, _ = run(work, env, "t/X-02-b")
+    assert "conflict fixer started" in out, out
+    git(work, "fetch", "-q", "origin")
+    assert git(work, "rev-parse", "origin/t/X-02-b") == before
 
 
 @pytest.mark.invariant
@@ -156,7 +192,7 @@ def test_graph_conflict_keeps_tasks_the_branch_adds(repo: tuple[Path, dict[str, 
     g = json.loads(git(work, "show", "origin/plan/P:work/graph.json"))
     assert g["tasks"] == [*main, *plan[1:]]
     assert g["milestones"] == ["A", "P", "Z"]
-    assert "PASEO" not in log
+    assert "PASEO run" not in log and "PASEO send" not in log
 
 
 @pytest.mark.invariant
@@ -219,6 +255,46 @@ def test_real_conflict_starts_one_fixer_per_head(repo: tuple[Path, dict[str, str
     env["COMMENTS"] = json.dumps([{"body": f"started <!-- demo:conflict-fixer {head} -->"}])
     out, log = run(work, env, "t/X-02-b")
     assert "already started" in out and "PASEO" not in log
+
+
+@pytest.mark.parametrize("name", ["demo: X-02 builder", "demo: pr7 fixer PR #7 conflict"])
+def test_conflict_running_agent_is_told_once_and_left_alone(repo: tuple[Path, dict[str, str]], name: str) -> None:
+    """Also when git could rebase it: a push under a working agent makes its own push fail."""
+    work, env = repo
+    branch_off(work, "t/X-02-b", "b.txt", "b\n")
+    commit(work, "a.txt", "main moves\n", "main")
+    git(work, "push", "-q", "origin", "main")
+    head = git(work, "rev-parse", "origin/t/X-02-b").strip()
+    idle = {"id": "a0", "status": "idle", "name": "demo: X-02 fixer PR #7"}
+    env["FAKE_LS"] = json.dumps([idle, {"id": "a1", "status": "running", "name": name}])
+    out, log = run(work, env, "t/X-02-b")
+    assert "PASEO send a1 --no-wait --behavior queue" in log and "git merge origin/main" in log, out
+    assert "PASEO run" not in log and f"demo:conflict-told {head}" in log
+    git(work, "fetch", "-q", "origin")
+    assert git(work, "rev-parse", "origin/t/X-02-b").strip() == head
+    env["COMMENTS"] = json.dumps([{"body": f"told <!-- demo:conflict-told {head} -->"}])
+    out, log = run(work, env, "t/X-02-b")
+    assert "leaving it" in out and "PASEO send" not in log and "PASEO run" not in log, out
+
+
+def test_conflict_goes_to_the_idle_agent_else_a_fixer(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    branch_off(work, "t/X-02-b", "a.txt", "line1\nBRANCH\nline3\n")
+    commit(work, "a.txt", "line1\nMAIN\nline3\n", "main edits same line")
+    git(work, "push", "-q", "origin", "main")
+    head = git(work, "rev-parse", "origin/t/X-02-b").strip()
+    env["FAKE_LS"] = json.dumps([{"id": "a1", "status": "idle", "name": "demo: X-02 builder"}])
+    out, log = run(work, env, "t/X-02-b")
+    assert "PASEO send a1" in log and "Resolve every conflict by intent" in log and "PASEO run" not in log, out
+    assert f"demo:conflict-fixer {head}" in log  # once per head, like a new fixer
+    gone = [
+        {"id": "a1", "status": "closed", "name": "demo: X-02 builder"},
+        {"id": "a2", "status": "running", "name": "demo: X-02 reviewer PR #7"},
+        {"id": "a3", "status": "running", "name": "demo: pr71 fixer PR #71"},
+    ]
+    env["FAKE_LS"] = json.dumps(gone)
+    out, log = run(work, env, "t/X-02-b")
+    assert "PASEO run" in log and "You are conflict-pr7 (role: fixer). PR #7" in log and "PASEO send" not in log, out
 
 
 def _graph(work: Path, tasks: list[dict]) -> None:
@@ -817,12 +893,15 @@ def test_dispatch_wip_limit_ignores_other_authors(repo: tuple[Path, dict[str, st
     assert "WIP limit" not in out and "PASEO run" in log, out  # 6 stranger PRs don't stall dispatch
 
 
-# --- check.cmd / check.ci_cmd / check.workflow come from config --------------------------------------
+# --- check.cmd / check.pre_push_cmd / check.workflow come from config --------------------------------------
 
 
-def _custom_check(work: Path, env: dict[str, str], cmd: str) -> None:
+def _custom_check(work: Path, env: dict[str, str], cmd: str, pre_push: str = "just pre-push") -> None:
     cfg = work.parent / "custom.toml"
-    cfg.write_text(f'[project]\nname = "demo"\n[check]\ncmd = \'{cmd}\'\nci_cmd = "just ci"\nworkflow = "build.yml"\n')
+    cfg.write_text(
+        f'[project]\nname = "demo"\n[check]\ncmd = \'{cmd}\'\nci_cmd = "just ci"\n'
+        f"pre_push_cmd = '{pre_push}'\nworkflow = \"build.yml\"\n"
+    )
     env["HARNESS_CONFIG"] = str(cfg)
 
 
@@ -843,12 +922,13 @@ def test_rebase_gate_runs_configured_check_and_optional_init(
         (work / "scripts/init.sh").chmod(0o755)
     commit(work, "c.txt", "c\n", "no Makefile")
     git(work, "push", "-q", "origin", "main")
-    _custom_check(work, env, 'X=1 && echo "CHECK $X" >> "$FAKE_LOG"')
+    gate = 'X=1 && echo "CHECK $X" >> "$FAKE_LOG"'
+    _custom_check(work, env, "false", gate)
     _clean_graph_conflict(work)
     out, log = run(work, env, "t/X-01-a")
     if init_rc:
-        assert "rebased cleanly but" in out and "CHECK" not in log, out
-        assert "Then run `just ci` until green" in log and "make check" not in log
+        assert "rebased cleanly but" in out and "CHECK 1" not in log, out
+        assert f"Then run `{gate}` until green" in log and "make check" not in log
     else:
         assert "rebased onto main and pushed" in out and "CHECK 1" in log, out
 

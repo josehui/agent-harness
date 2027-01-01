@@ -5,7 +5,7 @@ freeze = false
 automerge_hours = ""          # e.g. "07:00-23:00"; empty = any time
 timezone = "UTC"
 max_automerges_per_day = 20
-require_green_main = true
+require_green_main = true     # the PR of the fix-main agent (fix/main-*) still merges, or main would stay red
 
 [post_merge]
 mark_task_done = true

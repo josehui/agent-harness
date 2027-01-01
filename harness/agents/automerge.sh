@@ -6,12 +6,15 @@
 #
 # A PR merges only if ALL hold:
 #   global.automerge_enabled and not global.freeze; inside automerge_hours; under the daily cap;
-#   main is green (if require_green_main); every required CI check passed; no merge conflict
+#   main is green (if require_green_main; the owner's fix/main-* PR, which repairs a red main, is exempt
+#   from this one only); every required CI check passed; no merge conflict
 #   (conflicts go to rebase.sh: mechanical rebase, else a conflict-fixer agent);
 #   lane=auto  -> merge
 #   lane=agent -> merge only if the latest reviewer comment starts with APPROVE (and was
 #                 posted after the last commit), or the Director added the fast-lane label
 #   lane=director -> never; the Director merges by hand
+#   only pr-guards red, because director-approved is missing -> reviewed and relayed as if green, never merged
+#   draft -> never merged, rebased or reviewed; a reviewer's CHANGES on it still goes to fix_feedback.sh
 #   Director relax switch (~/.<project>/state/director-relax.json, dashboard): scoped director rules count as
 #   lane=agent until it expires (never money-path / harness-guards / T0). Such a PR needs APPROVE (fast-lane
 #   does not count) and is merged with label merged-relaxed + a PR comment, for the Director to review later.
@@ -136,10 +139,10 @@ stop_finished_fixers
 me=$(my_login)
 if [[ -n "$ONLY" ]]; then PRS="$ONLY"
 else PRS=$(gh pr list --state open --json number,author -q ".[] | select(.author.login == \"$me\") | .number"); fi
-merged=0
+merged=0; waiting=""  # waiting = "<PR>\t<shared cause or empty>\t<note>" per green, approved, unmerged PR (stall alarm)
 REPO_SLUG=$(git remote get-url origin 2>/dev/null | grep -oE 'github\.com[:/][^/]+/[^/]+$' | sed -E 's#^github\.com[:/]##; s#\.git$##' || true)
 for PR in $PRS; do
-  info=$(gh pr view "$PR" --json headRefName,headRefOid,mergeable,isDraft,commits,comments,labels,statusCheckRollup)
+  info=$(gh pr view "$PR" --json headRefName,headRefOid,mergeable,isDraft,commits,comments,labels,statusCheckRollup,author,isCrossRepository)
   branch=$(jq -r .headRefName <<<"$info")
   cls=$(python3 scripts/merge_policy.py classify --pr "$PR" --json)
   lane=$(jq -r .lane <<<"$cls")
@@ -180,15 +183,25 @@ for PR in $PRS; do
     mkdir -p "$APPROVED_DIR"; touch "$APPROVED_DIR/rerun-green-$head"; log "PR #$PR: ci re-run went green (${head:0:7})"
   fi
 
+  # Only pr-guards is red and the Director's label is what it lacks (director lane, or one the relax switch lifted:
+  # pr-guards does not know the switch): review and relay as if green. The merge guard below keeps it unmerged.
+  if [[ "$ci" == red && ( "$lane" == director || -n "$relaxed" ) ]] \
+     && jq -e '[.labels[].name] | index("director-approved") == null' <<<"$info" >/dev/null \
+     && [[ "$(jq '.statusCheckRollup |= map(select((.name // .context) != "pr-guards"))' <<<"$info" | python3 scripts/ci_status.py)" == green ]]; then
+    ci="needs-label"
+  fi
+
   decision="wait"; note=""
-  if [[ "$draft" == "true" ]]; then note="draft"
+  if [[ "$draft" == "true" ]]; then
+    note="draft"
+    if [[ "$verdict" == CHANGES* && "$ci" != pending ]]; then decision="fix"; note="draft, reviewer requested changes"; fi
   elif [[ "$mergeable" == "CONFLICTING" ]]; then decision="rebase"; note="merge conflict"
   elif [[ "$ci" == "red" ]] && jq -e '[.statusCheckRollup[] | select((.name // .context) == "ci")
           | (.conclusion // .state // "")] | last | test("FAILURE|ERROR|TIMED_OUT|CANCELLED")' <<<"$info" >/dev/null; then
     # The test job failed (not just pr-guards, which needs the Director's label). Nobody reviews red PRs,
     # so without this they sat red with no agent on them.
     decision="cifix"; note="CI red (ci job)"
-  elif [[ "$ci" != "green" ]]; then note="CI $ci"
+  elif [[ "$ci" != "green" && "$ci" != needs-label ]]; then note="CI $ci"
   else
     case "$lane" in
       auto)
@@ -211,24 +224,32 @@ for PR in $PRS; do
         else decision="review"; note="needs reviewer (then Director merges)"; fi ;;
     esac
   fi
-  [[ "$decision" == "merge" && -n "$blocked_reason" ]] && { decision="wait"; note="$note, but $blocked_reason"; }
+  if [[ "$ci" == needs-label && ( "$decision" == merge || "$note" == *"Director merges by hand"* ) ]]; then
+    decision="wait"; note="$note, but pr-guards red: needs the director-approved label"
+  fi
+  ready=0; [[ "$decision" == merge || ( "$ci" == green && "$verdict" == APPROVE* ) ]] && ready=1
+  if [[ "$decision" == "merge" && -n "$blocked_reason" ]]; then
+    # blocked_reason is "main is red" only when nothing else blocks (checked last, above)
+    if [[ "$blocked_reason" == "main is red" && "$branch" == fix/main-* ]] \
+       && jq -e '.isCrossRepository == false' <<<"$info" >/dev/null && only_mine "$(jq -r '.author.login // ""' <<<"$info")"; then
+      note="$note, repairs red main"
+    else decision="wait"; note="$note, but $blocked_reason"; fi
+  fi
 
   # needs-director label = waiting on the Director (GitHub queue + dashboard "Needs you"): the director-lane
-  # APPROVE and T0 follow-up notes above, or a director-lane PR whose only red is pr-guards without director-approved.
+  # APPROVE, T0 follow-up and missing-label notes above.
   waits=0
-  if [[ "$note" == *"Director merges by hand"* || "$note" == *"Director decides"* ]]; then waits=1
-  elif [[ "$note" == "CI red" && "$lane" == director ]] \
-       && jq -e '([.labels[].name] | index("director-approved") == null) and ([.statusCheckRollup[]
-                 | select((.name // .context) == "pr-guards") | (.conclusion // .state // "")] | last // "" | test("FAILURE"))' \
-            <<<"$info" >/dev/null; then
-    waits=1; note="pr-guards red: needs the director-approved label"
-  fi
+  [[ "$note" == *"Director merges by hand"* || "$note" == *"Director decides"* || "$note" == *"needs the director-approved label"* ]] && waits=1
   has_nd=$(jq -r '[.labels[].name] | index("needs-director") != null' <<<"$info")
   nd=""; (( waits )) && [[ "$has_nd" == false ]] && nd=add; (( ! waits )) && [[ "$has_nd" == true ]] && nd=remove
 
   log "PR #$PR [$lane] ci=$ci review=${verdict%% *} → $decision ($note)${nd:+ needs-director: $nd} | $why"
   (( DRY )) && continue
   if [[ -n "$nd" ]]; then gh pr edit "$PR" "--$nd-label" needs-director >/dev/null 2>&1 || log "WARN PR #$PR: could not $nd needs-director"; fi
+
+  cause=""; [[ "$note" == *", but $blocked_reason" && -n "$blocked_reason" ]] && cause="${blocked_reason%% (*}"
+  # closed hours end by themselves; a PR that waits on the Director is asked about already
+  (( ready && ! waits )) && [[ "$decision" != merge && "$cause" != "outside automerge_hours"* ]] && waiting+="$PR"$'\t'"$cause"$'\t'"$note"$'\n'
 
   if [[ "$decision" == "merge" ]]; then
     gh pr edit "$PR" --add-label automerged >/dev/null 2>&1 || true
@@ -253,6 +274,7 @@ for PR in $PRS; do
       fi
     else
       log "ERROR automerge: gh pr merge #$PR failed"
+      waiting+="$PR"$'\t\t'"gh pr merge failed"$'\n'
     fi
   elif [[ "$decision" == "review" ]]; then
     if reviewer_running_for_pr "$PR"; then
@@ -277,6 +299,12 @@ for PR in $PRS; do
   fi
 done
 log "automerge: $merged merged"
+if [[ -z "$ONLY" ]] && (( ! DRY )); then  # since when each of them waits: harness/dash turns an old one into a "Needs you" entry
+  f="$SWITCH_DIR/waiting-prs.json"; mkdir -p "$SWITCH_DIR"
+  old=$(jq -ce 'select(type == "object")' "$f" 2>/dev/null) || old='{}'
+  jq -Rn --argjson old "$old" '[inputs | select(length > 0) | split("\t")
+      | {key: .[0], value: {since: ($old[.[0]].since // (now | floor)), cause: .[1], note: .[2]}}] | from_entries' <<<"$waiting" >"$f.tmp" && mv "$f.tmp" "$f"
+fi
 # A PR merged or closed by hand still carries needs-director: drop it (gh's closed includes merged).
 if [[ -z "$ONLY" ]] && (( ! DRY )); then
   for PR in $(gh pr list --state closed --label needs-director --limit 50 --json number -q '.[].number' 2>/dev/null); do

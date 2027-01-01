@@ -49,10 +49,12 @@ class ProjectConfig:
 class CheckConfig:
     cmd: str = "make check"
     ci_cmd: str = ""  # default: CI=true <cmd>
+    pre_push_cmd: str = ""  # default: cmd. What the fleet asks an agent to pass before it pushes to a PR
     workflow: str = "harness.yml"  # GitHub workflow file whose job `ci` decides green / red
 
     def __post_init__(self) -> None:
         self.ci_cmd = self.ci_cmd or f"CI=true {self.cmd}"
+        self.pre_push_cmd = self.pre_push_cmd or self.cmd
 
 
 @dataclass
@@ -89,6 +91,8 @@ class PromptsConfig:
 @dataclass
 class LoopConfig:
     interval_minutes: int = 5
+    relay_retry_minutes: int = 60  # a relayed CHANGES nobody works on is relayed once more (fix_feedback.sh)
+    stall_minutes: int = 120  # red main, or a green approved PR nobody merges: one "Needs you" entry after this long
 
 
 @dataclass

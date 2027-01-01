@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -37,7 +37,8 @@ jqf() {
   if [[ " $* " == *" -q "* ]]; then local q; q=$(sed -E 's/.* -q //' <<<"$*"); jq -r "$q"; else cat; fi
 }
 case "$1 $2" in
-  "pr view") if [[ "$*" == *"--json state"* ]]; then f pr_state; else f pr_view.json; fi ;;
+  "pr view") if [[ "$*" == *"--json state"* ]]; then f pr_state
+             elif [[ "$*" == *"--json labels"* ]]; then f pr_view.json | jqf "$@"; else f pr_view.json; fi ;;
   "pr list") if [[ "$*" == *--head* ]]; then f pr_head
              elif [[ "$*" == *"--label needs-director"* ]]; then f pr_closed_nd
              elif [[ "$*" == *author* ]]; then f pr_open; else echo "${GH_PR_LIST:-}"; fi ;;
@@ -53,6 +54,7 @@ case "$1 $2" in
   "api user") echo owner ;;
   *) if [[ "$1" == api && "$2" == *annotations ]]; then f annotations | jqf "$@"
      elif [[ "$1" == api && "$2" == *jobs ]]; then echo false
+     elif [[ "$1" == api && "$2" == */pulls ]]; then f head_pr
      elif [[ "$1" == api && "$2" == */actions/jobs/* ]]; then f job_infra
      fi ;;
 esac
@@ -384,6 +386,7 @@ def open_pr(work: Path, env: dict[str, str], head: str, comments: list[dict]) ->
             "headRefName": "t/X-02-x",
             "headRefOid": head,
             "author": {"login": "owner"},
+            "isCrossRepository": False,
             "mergeable": "MERGEABLE",
             "isDraft": False,
             "commits": [{"committedDate": "2026-01-14T10:00:00Z"}],
@@ -650,15 +653,6 @@ def test_needs_director_added_once_then_removed(repo: tuple[Path, dict[str, str]
         ("red", {}, False),  # CI red (any reason but pr-guards' missing label): not the Director's turn
         ("pending", {}, False),
         ("green", {"isDraft": True}, False),
-        (
-            "red",
-            {
-                "statusCheckRollup": [
-                    {"name": "pr-guards", "conclusion": "FAILURE", "startedAt": "2026-01-14T10:01:00Z"}
-                ]
-            },
-            True,
-        ),  # protected path without director-approved
     ],
 )
 def test_needs_director_rule(repo: tuple[Path, dict[str, str]], ci: str, view: dict, waits: bool) -> None:
@@ -676,6 +670,349 @@ def test_needs_director_dropped_from_closed_prs(repo: tuple[Path, dict[str, str]
         "pr edit 41 --remove-label needs-director",
         "pr edit 42 --remove-label needs-director",
     ]
+
+
+def ago(minutes: int) -> str:
+    return (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- drafts: CHANGES gets its fixer, nothing else happens ---------------------------------
+
+CHANGES = {"id": "c1", "body": "CHANGES: fix it", "createdAt": "2026-01-14T12:00:00Z"}
+
+
+@pytest.mark.parametrize("ci", ["green", "red"])
+@pytest.mark.parametrize("builder", ["none", "idle", "running"])
+def test_draft_with_changes_goes_to_fix(repo: tuple[Path, dict[str, str]], ci: str, builder: str) -> None:
+    work, env = repo
+    director_pr(work, env, [CHANGES], ci, isDraft=True, mergeable="CONFLICTING")
+    if builder != "none":
+        env["FAKE_LABEL_LS"] = json.dumps([{"id": "b1", "status": builder, "name": "demo: X-02 builder"}])
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "→ fix (draft, reviewer requested changes)" in out, out
+    assert calls.count("PASEO run") == (builder == "none"), calls
+    assert calls.count("PASEO send b1") == (builder == "idle"), calls
+    actions = gh_read(env, "actions")
+    assert "pr merge" not in actions and "update-branch" not in actions
+    if builder == "running":
+        assert "fix-dispatched" not in actions  # not relayed yet: the next pass tries again
+        return
+    assert "gh pr ready 9" in calls and "unless the PR body says what it is waiting for" in calls
+    assert "`make check` and the tests of the behaviour" in calls and "only if the review itself asks for it" in calls
+    assert "fix-dispatched c1" in actions
+    relayed = {"body": "<!-- demo:fix-dispatched c1 -->", "createdAt": ago(5)}
+    gh(env, "pr_view.json", json.loads(gh_read(env, "pr_view.json")) | {"comments": [CHANGES, relayed]})
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "already dispatched" in out and "PASEO run" not in calls and "PASEO send" not in calls, out
+
+
+def test_relay_for_a_ready_pr_does_not_mention_drafts(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    director_pr(work, env, [CHANGES])
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "PASEO run" in calls and "draft" not in out + calls, out
+
+
+@pytest.mark.parametrize(
+    ("ci", "comments"),
+    [
+        ("green", []),
+        ("green", [{"body": "APPROVE ok", "createdAt": "2026-01-14T11:00:00Z"}]),
+        ("green", [{**CHANGES, "createdAt": "2026-01-14T09:00:00Z"}]),  # answered by a later push
+        ("pending", [CHANGES]),
+    ],
+)
+@pytest.mark.parametrize("mergeable", ["MERGEABLE", "CONFLICTING"])
+def test_other_drafts_wait(repo: tuple[Path, dict[str, str]], ci: str, comments: list[dict], mergeable: str) -> None:
+    work, env = repo
+    director_pr(work, env, comments, ci, isDraft=True, mergeable=mergeable)
+    stub = 'import json; print(json.dumps({"lane": "auto", "reasons": []}))\n'  # the lane that merges alone
+    (work / "scripts" / "merge_policy.py").write_text(stub)
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "→ wait (draft)" in out, out
+    assert "PASEO run" not in calls and "PASEO send" not in calls and not gh_read(env, "actions"), calls
+
+
+def test_fixers_are_asked_for_the_pre_push_command(repo: tuple[Path, dict[str, str]]) -> None:
+    """A full gate can take hours; CI runs on the pushed head anyway."""
+    work, env = repo
+    cfg = work.parent / "custom.toml"
+    cfg.write_text(
+        '[project]\nname = "demo"\n[check]\ncmd = "just check"\nci_cmd = "just ci"\npre_push_cmd = "just quick"\n'
+    )
+    env["HARNESS_CONFIG"] = str(cfg)
+    director_pr(work, env, [CHANGES])
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "make sure `just quick` and the tests" in calls and "`just check`" not in calls, out
+    pr_view(env, "FAILURE")
+    _, out, calls = run(work, env, "ci_fix.sh", "9")
+    assert "Run what failed and `just quick` until green" in calls, out
+    push_contract(work, "CONTRACT APPROVED")
+    _, out, calls = run(work, {**env, "HARNESS_ORPHAN_GRACE_MIN": "0"}, "orphans.sh")
+    assert "`just quick` green; open the PR" in calls and "just ci" not in calls, out
+
+
+# --- a relayed CHANGES that leads nowhere: one retry, then the Director -----------------------------------
+
+NOBODY = "nobody reads questions here; decide, push, and write open points in the PR"
+OWN = {"id": "b1", "status": "idle", "name": "demo: X-02 fixer PR #9"}
+
+
+def relayed_pr(work: Path, env: dict[str, str], *marks: tuple[str, int], agents: list[dict] | None = None, **view):
+    """CHANGES on PR #9 plus one marker comment per (name, minutes ago)."""
+    notes = [{"body": f"x <!-- demo:{m} c1 -->", "createdAt": ago(t)} for m, t in marks]
+    director_pr(work, env, [CHANGES, *notes], **view)
+    env["FAKE_ALL"] = json.dumps(agents or [])
+
+
+@pytest.mark.parametrize("status", ["idle", "closed"])
+def test_dead_relay_is_retried_once(repo: tuple[Path, dict[str, str]], status: str) -> None:
+    work, env = repo
+    relayed_pr(work, env, ("fix-dispatched", 61), agents=[{**OWN, "status": status}])
+    _, out, calls = run(work, env, "automerge.sh")
+    assert ("PASEO send b1" in calls) == (status == "idle") and ("PASEO run" in calls) == (status == "closed"), out
+    assert NOBODY in calls and "CHANGES: fix it" in calls
+    assert "fix-retried c1" in gh_read(env, "actions")
+
+
+@pytest.mark.parametrize(
+    ("marks", "agents", "view"),
+    [
+        ([("fix-dispatched", 50)], [OWN], {}),
+        ([("fix-dispatched", 200), ("fix-retried", 50)], [OWN], {}),  # the retry gets its time too
+        ([("fix-dispatched", 200)], [OWN, {**OWN, "id": "b2", "status": "running"}], {}),
+        ([("fix-dispatched", 200), ("fix-retried", 100)], [{**OWN, "status": "running"}], {}),
+        ([("fix-dispatched", 200), ("fix-retried", 100), ("fix-gave-up", 9)], [], {}),
+        ([("fix-dispatched", 200)], [], {"labels": [{"name": "needs-human"}]}),  # the Director has it
+    ],
+)
+def test_relay_is_not_retried(repo: tuple[Path, dict[str, str]], marks: list, agents: list, view: dict) -> None:
+    work, env = repo
+    relayed_pr(work, env, *marks, agents=agents, **view)
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "PASEO send" not in calls and "PASEO run" not in calls and not gh_read(env, "actions"), out
+
+
+def test_reviewer_or_other_pr_agent_does_not_hold_the_retry(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    others = ["demo: X-02 reviewer PR #9", "demo: pr91 fixer PR #91"]
+    agents = [{"id": f"o{i}", "status": "running", "name": n} for i, n in enumerate(others)]
+    relayed_pr(work, env, ("fix-dispatched", 61), agents=agents)
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "PASEO run" in calls and "PASEO send" not in calls, out
+
+
+def test_dead_retry_waits_for_the_director(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    relayed_pr(work, env, ("fix-dispatched", 200), ("fix-retried", 61), agents=[OWN])
+    _, out, calls = run(work, env, "automerge.sh")
+    acts = gh_read(env, "actions")
+    assert "pr edit 9 --add-label needs-human" in acts and "fix-gave-up c1" in acts, out
+    assert "PASEO send" not in calls and "PASEO run" not in calls
+    graph = json.loads(git(work, "show", "origin/main:work/graph.json"))
+    task = next(t for t in graph["tasks"] if t["id"] == "X-02")
+    assert task["status"] == "needs-human" and "relayed twice" in task["notes"]
+
+
+def test_relay_retry_minutes_is_configurable(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    cfg = work.parent / "custom.toml"
+    cfg.write_text('[project]\nname = "demo"\n[loop]\nrelay_retry_minutes = 5\n')
+    env["HARNESS_CONFIG"] = str(cfg)
+    relayed_pr(work, env, ("fix-dispatched", 6))
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "fix-retried c1" in gh_read(env, "actions"), out
+
+
+# --- stall alarm: what the loop records ------------------------------------------------------------------
+
+
+def waiting(env: dict[str, str]) -> dict:
+    return json.loads((state(env) / "waiting-prs.json").read_text())
+
+
+def test_approved_unmerged_pr_is_recorded_until_it_moves(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    fix_main_pr(work, env, "agent", [APPROVED], headRefName="t/X-02-x")
+    run(work, env, "automerge.sh")
+    row = waiting(env)["9"]
+    assert row["cause"] == "main is red" and row["note"] == "reviewer APPROVE, but main is red"
+    (state(env) / "waiting-prs.json").write_text(json.dumps({"9": {**row, "since": 5}}))
+    view = json.loads(gh_read(env, "pr_view.json"))
+    gh(env, "pr_view.json", view | {"mergeable": "CONFLICTING"})
+    run(work, env, "automerge.sh")
+    assert waiting(env) == {"9": {"since": 5, "cause": "", "note": "merge conflict"}}  # same wait, new reason
+    run(work, env, "automerge.sh", "--pr", "8")
+    assert waiting(env)["9"]["since"] == 5  # a pass over one PR says nothing about the others
+    gh(env, "pr_view.json", view | {"comments": []})
+    run(work, env, "automerge.sh")
+    assert waiting(env) == {}
+
+
+def test_waits_someone_knows_about_are_not_recorded(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    director_pr(work, env, [APPROVED])  # needs-director
+    run(work, env, "automerge.sh")
+    assert waiting(env) == {}
+    fix = (work / "config" / "merge_policy.toml").read_text()
+    (work / "config" / "merge_policy.toml").write_text(
+        fix.replace('automerge_hours = ""', 'automerge_hours = "00:00-00:00"')
+    )
+    stub_policy(work, "agent")
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "but outside automerge_hours" in out and waiting(env) == {}, out
+
+
+def test_main_red_since_survives_a_second_red_run(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    f = state(env) / "main-red"
+    red_main_with(env, [A])
+    run(work, env, "red_main.sh")
+    since, word = f.read_text().split()
+    assert int(since) > 1_700_000_000 and word == "red"
+    f.write_text("5 red\n")
+    run(work, env, "red_main.sh")
+    assert f.read_text() == "5 red\n"
+    gh(env, "run_list", "8 success 1\n")
+    run(work, env, "red_main.sh")
+    assert not f.exists()
+
+
+# --- only pr-guards red, for want of the Director's label: reviewed and relayed, never merged -------------
+
+APPROVED = {"body": "APPROVE ok", "createdAt": "2026-01-14T12:00:00Z"}
+LABEL_NOTE = "pr-guards red: needs the director-approved label"
+
+
+def unlabelled_pr(work: Path, env: dict[str, str], comments: list[dict], relaxed: bool = False, **view) -> None:
+    """ci green, pr-guards red. relaxed = the relax switch lifted the lane to agent; pr-guards does not know it."""
+    checks = [{"name": "ci", "conclusion": "SUCCESS"}, {"name": "pr-guards", "conclusion": "FAILURE"}]
+    director_pr(work, env, comments, **{"statusCheckRollup": checks, **view})
+    (work / "scripts" / "ci_status.py").write_text((ROOT / "scripts" / "ci_status.py").read_text())
+    if relaxed:
+        stub = {"lane": "agent", "reasons": [], "relaxed": ["label plan"]}
+        (work / "scripts" / "merge_policy.py").write_text(f"print({json.dumps(stub)!r})\n")
+
+
+@pytest.mark.parametrize("relaxed", [False, True])
+@pytest.mark.parametrize(
+    ("comments", "decision", "started"),
+    [([], "review", "reviewer PR #9"), ([CHANGES], "fix", "fixer PR #9"), ([APPROVED], "wait", "")],
+)
+def test_missing_label_is_reviewed_and_relayed_not_merged(
+    repo: tuple[Path, dict[str, str]], relaxed: bool, comments: list[dict], decision: str, started: str
+) -> None:
+    work, env = repo
+    unlabelled_pr(work, env, comments, relaxed)
+    _, out, calls = run(work, env, "automerge.sh")
+    assert f"→ {decision} (" in out, out
+    assert (started in calls) if started else ("PASEO run" not in calls), calls
+    assert "pr merge" not in gh_read(env, "actions"), out
+    waits = comments == [APPROVED]  # only then is it the Director's turn
+    assert (LABEL_NOTE in out) == waits
+    assert label_edits(env) == (["pr edit 9 --add-label needs-director"] if waits else []), out
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        {"labels": [{"name": "director-approved"}]},  # red for another reason
+        {"statusCheckRollup": [{"name": n, "conclusion": "FAILURE"} for n in ("lint", "pr-guards")]},
+        {"statusCheckRollup": [{"name": "ci", "conclusion": ""}, {"name": "pr-guards", "conclusion": "FAILURE"}]},
+    ],
+)
+def test_other_red_or_running_checks_are_not_a_missing_label(repo: tuple[Path, dict[str, str]], view: dict) -> None:
+    work, env = repo
+    unlabelled_pr(work, env, [CHANGES], **view)
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "→ wait (CI red)" in out and "PASEO run" not in calls and not gh_read(env, "actions"), out
+
+
+def test_red_pr_guards_outside_the_director_lane_is_not_a_missing_label(repo: tuple[Path, dict[str, str]]) -> None:
+    """An auto-lane PR that changed protected graph fields: the label would not turn it green."""
+    work, env = repo
+    unlabelled_pr(work, env, [])
+    stub = {"lane": "auto", "reasons": []}
+    (work / "scripts" / "merge_policy.py").write_text(f"print({json.dumps(stub)!r})\n")
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "→ wait (CI red)" in out and not gh_read(env, "actions"), out
+
+
+# --- red main: only the PR that repairs it merges ---------------------------------------------------
+
+
+def fix_main_pr(work: Path, env: dict[str, str], lane: str, comments: list[dict], ci: str = "green", **view) -> None:
+    director_pr(work, env, comments, ci, **{"headRefName": "fix/main-202601140000", **view})
+    stub = {"lane": lane, "reasons": []}
+    (work / "scripts" / "merge_policy.py").write_text(f"print({json.dumps(stub)!r})\n")
+    (state(env) / "main-rerun-7").write_text("1\n")
+    gh(env, "run_list", "7 failure 2\n")  # red again after its one re-run
+
+
+@pytest.mark.parametrize(("lane", "comments"), [("auto", []), ("agent", [APPROVED])])
+def test_fix_main_pr_merges_while_main_is_red(
+    repo: tuple[Path, dict[str, str]], lane: str, comments: list[dict]
+) -> None:
+    work, env = repo
+    fix_main_pr(work, env, lane, comments)
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "auto-merge paused: main is red" in out and "pr merge 9" in gh_read(env, "actions"), out
+
+
+@pytest.mark.parametrize(
+    ("lane", "comments", "ci", "view"),
+    [
+        ("auto", [], "green", {"headRefName": "t/X-02-x"}),
+        ("auto", [], "green", {"headRefName": "x/fix/main-1"}),
+        ("auto", [], "green", {"author": {"login": "stranger"}}),
+        ("auto", [], "green", {"isCrossRepository": True}),
+        ("auto", [CHANGES], "green", {}),
+        ("auto", [], "red", {}),
+        ("auto", [], "pending", {}),
+        ("auto", [], "green", {"isDraft": True}),
+        ("agent", [], "green", {}),
+        ("director", [APPROVED], "green", {}),
+    ],
+)
+def test_red_main_still_blocks_the_rest(
+    repo: tuple[Path, dict[str, str]], lane: str, comments: list[dict], ci: str, view: dict
+) -> None:
+    work, env = repo
+    fix_main_pr(work, env, lane, comments, ci, **view)
+    _, out, _ = run(work, env, "automerge.sh", "--pr", "9")  # --pr skips the author filter of the listing
+    assert "PR #9" in out and "pr merge" not in gh_read(env, "actions"), out
+
+
+@pytest.mark.parametrize("block", ["freeze", "pause", "hours", "cap", "disabled"])
+def test_every_other_block_holds_for_a_fix_main_pr(repo: tuple[Path, dict[str, str]], block: str) -> None:
+    work, env = repo
+    fix_main_pr(work, env, "auto", [])
+    policy = work / "config" / "merge_policy.toml"
+    edits = {
+        "freeze": ("freeze = false", "freeze = true"),
+        "hours": ('automerge_hours = ""', 'automerge_hours = "00:00-00:00"'),
+        "disabled": ("automerge_enabled = true", "automerge_enabled = false"),
+    }
+    if block in edits:
+        assert edits[block][0] in policy.read_text()
+        policy.write_text(policy.read_text().replace(*edits[block]))
+    elif block == "pause":
+        (state(env) / "pause-automerge").touch()
+    else:
+        env["GH_PR_LIST"] = "100"  # merged in the last 24 h = max_automerges_per_day
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "→ wait (lane auto, but " in out and "main is red" not in out, out
+    assert "pr merge" not in gh_read(env, "actions")
+
+
+@pytest.mark.parametrize(("branch", "reverts"), [("fix/main-202601140000", False), ("t/X-02-x", True)])
+def test_merged_fix_main_pr_is_not_reverted(repo: tuple[Path, dict[str, str]], branch: str, reverts: bool) -> None:
+    """Right after it merges, the newest completed main run is still the red one from before it."""
+    work, env = repo
+    fix_main_pr(work, env, "auto", [], headRefName=branch, labels=[{"name": "automerged"}])
+    gh(env, "head_pr", "9\n")
+    _, out, _ = run(work, env, "red_main.sh", "--dry-run")
+    assert ("revert + freeze" in out) == reverts and ("fix-main agent handles it" in out) != reverts, out
 
 
 # --- no fixer for failures inherited from a red main ------------------------------------------
