@@ -38,6 +38,14 @@ PR_FIELDS = (
 )
 ROLES = {"build": "builder", "review": "reviewer", "fix": "fixer", "plan": "planner", "init": "init"}
 
+# The list leaves `commits` out: gh asks for every commit of every PR with its authors, which cost 30 of GitHub's 5,000
+# GraphQL points an hour per poll. Only the date of the last one is needed: 1 point.
+LIST_FIELDS = PR_FIELDS.replace("commits,", "")
+LAST_COMMITS = (
+    "query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){"
+    "pullRequests(states:OPEN,first:100,orderBy:{field:CREATED_AT,direction:DESC}){"
+    "nodes{number commits(last:1){nodes{commit{committedDate}}}}}}}"
+)
 Runner = Callable[[list[str]], str]
 
 
@@ -125,6 +133,20 @@ def _review(pr: dict, approved: Path | None = None) -> tuple[str, int]:
     if not holds and approved and last["body"].startswith("APPROVE") and (f := approved / str(pr["number"])).exists():
         holds = f.read_text().split() == [pr.get("headRefOid"), at]
     return (last["body"].split("\n")[0][:40] if holds else "none"), rounds
+
+
+def open_prs(runner: Runner) -> list[dict]:
+    """The open PRs as `gh pr list` gives them, `commits` holding only the last one."""
+    prs = json.loads(runner(["gh", "pr", "list", "--state", "open", "--json", LIST_FIELDS]))
+    if prs:
+        got = runner(
+            ["gh", "api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-f", f"query={LAST_COMMITS}"]
+        )
+        nodes = json.loads(got)["data"]["repository"]["pullRequests"]["nodes"]
+        last = {n["number"]: [c["commit"] for c in n["commits"]["nodes"]] for n in nodes}
+        # a PR opened between the two calls is complete on the next poll
+        prs = [p | {"commits": last[p["number"]]} for p in prs if p["number"] in last]
+    return prs
 
 
 def _prs(raw: list[dict], pol: dict, graph_path: Path, approved: Path) -> list[dict]:
@@ -355,7 +377,7 @@ def collect(
         prs = source(
             "prs",
             lambda: _prs(
-                json.loads(runner(["gh", "pr", "list", "--state", "open", "--json", PR_FIELDS])),
+                open_prs(runner),
                 pol,
                 graph_path or graph.GRAPH,
                 sd / "approved",

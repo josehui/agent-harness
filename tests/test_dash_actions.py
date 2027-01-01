@@ -326,15 +326,18 @@ def test_task_args_rejected(one_task, body):
 
 
 def test_stop_task_stops_live_agents_and_resets_todo(tmp_path, one_task):
+    name = actions.graph._cfg.project.name
+
     class R(FakeRunner):
         def __call__(self, argv):
             super().__call__(argv)
             if argv[:2] == ["paseo", "ls"]:
                 return json.dumps(
                     [
-                        {"id": "a1", "status": "running"},
-                        {"id": "a2", "status": "idle"},
-                        {"id": "a3", "status": "closed"},
+                        {"id": "a1", "name": f"{name}: M1-13 builder", "status": "running"},
+                        {"id": "a2", "name": f"{name}: M1-13 reviewer", "status": "idle"},
+                        {"id": "a3", "name": f"{name}: M1-13 fixer", "status": "closed"},
+                        {"id": "o1", "name": "other: M1-13 builder", "status": "running"},
                     ]
                 )
             return "ok"

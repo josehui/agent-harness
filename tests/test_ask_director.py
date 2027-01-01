@@ -16,6 +16,7 @@ echo "$(basename "$0") $*" >> "$FAKE_LOG"
 case "$(basename "$0") $1 $2" in
   "gh pr list") if [[ "$*" == *merged* ]]; then cat "$FAKE_RELAXED"; else cat "$FAKE_PRS"; fi ;;
   "gh pr view") echo "title of $3" ;;
+  "gh api graphql") jq '{data: {repository: {pullRequests: {nodes: [.[] | {number, commits: {nodes: [{commit: .commits[-1]}]}}]}}}}' "$FAKE_PRS" ;;
   "gh run list") if [[ "$*" == *--commit* ]]; then echo "${FAKE_RUNS:-[]}"; else echo '[]'; fi ;;
   "gh repo view") echo https://github.com/o/r ;;
   "paseo ls"*) cat "$FAKE_AGENTS" ;;
@@ -150,6 +151,13 @@ def test_inbox_created_once_and_reused_never_the_main_chat(env: dict[str, str]) 
     _, (msg,), started = run(env)
     assert started == [] and msg.startswith("ib-1 ") and "(1)" in msg and "PR #7" in msg
     assert "cap-1" not in Path(env["FAKE_LOG"]).read_text().replace("paseo ls", "")
+
+
+def test_another_projects_inbox_is_not_used(env: dict[str, str]) -> None:
+    """It works in the other repo: "approve PR #7" would be applied to that repo's PR #7."""
+    put(env, "FAKE_AGENTS", [inbox() | {"id": "ib-other", "name": "other: Director inbox"}])
+    _, sent, (started,) = run(env)
+    assert sent == [] and "--title demo: Director inbox" in started
 
 
 def test_second_batch_withheld_until_the_director_replies(env: dict[str, str]) -> None:

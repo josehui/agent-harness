@@ -723,6 +723,7 @@ class Hosts:
         launched = launched or []
         caps = _effective(cap_ceilings(self.policy), _caps_raw(self.project))  # runtime file, read each call
         running, st = self.poll(["--label", f"role={role}"])
+        running = own_agents(running, self.project)
         need = self.task_field(task, "needs_local_data") if task else None
         ok_data = {True: (True,), "read": (True, "mirror")}.get(need, (True, False, "mirror"))
         prefer = ""
@@ -732,7 +733,7 @@ class Hosts:
                 prefer = lease["host"]
             else:
                 b, _ = self.poll(["--label", "role=builder", "--label", f"task={task}"])
-                prefer = next((a["host"] for a in b if a.get("status") != "closed"), "")
+                prefer = next((a["host"] for a in own_agents(b, self.project) if a.get("status") != "closed"), "")
         free: dict[str, float] = {}
         why = []
         for h in self.hosts:
@@ -757,10 +758,19 @@ class Hosts:
         rows = []
         caps = agent_caps(self.policy, self.project)
         for h in self.hosts:
-            mine = [a for a in agents if a.get("host") == h["name"] and a.get("status") == "running"]
+            mine = [
+                a
+                for a in own_agents(agents, self.project)
+                if a.get("host") == h["name"] and a.get("status") == "running"
+            ]
             state = st.get(h["name"], {}).get("state", "down")
             rows.append({"name": h["name"], "state": state, "running": _roles(mine), "caps": caps[h["name"]]})
         return rows
+
+
+def own_agents(agents: list[dict], project: str) -> list[dict]:
+    """Like paseo_ls_all in _common.sh: projects that share a Paseo do not count against each other's slots."""
+    return [a for a in agents if (a.get("name") or "").startswith(f"{project}: ")]
 
 
 def _roles(running: list[dict]) -> dict[str, int]:
@@ -773,7 +783,7 @@ def list_agents(policy: Path, project: str, runner: Callable[[list[str]], str]) 
     hosts = Hosts(policy, project)
     if not hosts.hosts:
         agents = [a | {"host": "local"} for a in json.loads(runner([*local_runner(), "ls", "-g", "--json"]))]
-        running = [a for a in agents if a.get("status") == "running"]
+        running = [a for a in own_agents(agents, project) if a.get("status") == "running"]
         caps = agent_caps(policy, project)["local"]
         return agents, [{"name": "local", "state": "up", "running": _roles(running), "caps": caps}]
     agents, st = hosts.poll()
