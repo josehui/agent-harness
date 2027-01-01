@@ -476,6 +476,7 @@ def test_reap_workspace_graph_only_dirty(repo, other_dirty: bool) -> None:
         )
     )
     env["REAP_LOCAL_ONLY"] = "1"
+    env["HARNESS_REAP_MIN_AGE_S"] = "0"  # the worktrees are seconds old
     code, out, calls = run(work, env, "reap.sh")
     assert code == 0, out
     dirty = git(wt, "status", "--porcelain")
