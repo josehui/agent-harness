@@ -134,7 +134,11 @@ px() {  # px <host|""|-> <paseo args…>: one paseo call on that host's daemon (
     env -u PASEO_AGENT_ID -u PASEO_AGENT_CWD -u PASEO_WORKSPACE_ID "${RUNNER_CMD[@]}" "$@"
   fi
 }
-paseo_ls_all() {  # paseo_ls_all [--label k=v …] → JSON list over every host, each agent tagged .host
+paseo_ls_all() {  # paseo_ls_all [--label k=v …] → JSON list of this project's agents over every host, each tagged .host
+  # Several projects can share a Paseo. Roles, task ids and PR numbers repeat between them; the name prefix does not.
+  paseo_ls_any "$@" | jq -c --arg p "$PROJECT: " '[.[] | select((.name // "") | startswith($p))]'
+}
+paseo_ls_any() {  # the same with every agent there is, also other projects' and the Director's own chats
   if (( HOSTS_ON )); then _hosts ls -- "$@"; else "${RUNNER_CMD[@]}" ls -g "$@" --json; fi
 }
 paseo_send() { px "$1" send "$2" --no-wait "$3"; }            # paseo_send <host> <agent> <message>

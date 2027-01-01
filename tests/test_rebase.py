@@ -371,10 +371,14 @@ def test_dispatch_task_refusal_on_stderr_and_red_main(repo: tuple[Path, dict[str
 def test_dispatch_task_refuses_duplicate_live_builder(repo: tuple[Path, dict[str, str]]) -> None:
     work, env = repo
     _graph(work, [{"id": "X-03", "deps": [], "status": "todo"}])
-    code, out, log = _dispatch(work, {**env, "FAKE_LS": '[{"status": "running"}]'}, "--task", "X-03")
+    code, out, log = _dispatch(
+        work, {**env, "FAKE_LS": '[{"name": "demo: X-03 builder", "status": "running"}]'}, "--task", "X-03"
+    )
     assert code == 2 and "already has a live builder" in out, out
     assert "PASEO run" not in log
-    code, out, _ = _dispatch(work, {**env, "FAKE_LS": '[{"status": "closed"}]'}, "--task", "X-03")
+    code, out, _ = _dispatch(
+        work, {**env, "FAKE_LS": '[{"name": "demo: X-03 builder", "status": "closed"}]'}, "--task", "X-03"
+    )
     assert code == 0 and "builder started: X-03" in out, out
 
 

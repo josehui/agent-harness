@@ -367,6 +367,23 @@ def test_main_fixer_and_ci_fixer_stopped_after_merge(repo: tuple[Path, dict[str,
     assert "archive" not in calls
 
 
+def test_another_projects_agents_are_left_alone_and_take_no_slot(repo: tuple[Path, dict[str, str]]) -> None:
+    """Projects share a Paseo; PR numbers, task ids and roles repeat between them."""
+    work, env = repo
+    gh(env, "pr_open", "")
+    gh(env, "pr_state", "MERGED")  # this repo's PR #12
+    other = [
+        {"id": "o1", "status": "running", "name": "other: X-02 fixer PR #12 ci", "cwd": "/nowhere"},
+        {"id": "o2", "status": "running", "name": "other: X-02 builder", "cwd": "/nowhere"},
+    ]
+    env.update(FAKE_LABEL_LS=json.dumps(other), FAKE_ALL=json.dumps(other), HARNESS_MAX_BUILDERS="1")
+    _, out, calls = run(work, env, "automerge.sh")
+    assert "PASEO archive" not in calls, out
+    gh(env, "run_list", "7 success 1\n")
+    _, out, calls = run(work, env, "dispatch.sh")
+    assert "builder started: X-02" in out and "budget full" not in out, out
+
+
 # --- 4. no re-review after a mechanical push; 5. APPROVE-WITH-FOLLOWUP ------------------------------
 
 

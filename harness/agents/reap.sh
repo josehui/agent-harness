@@ -11,7 +11,7 @@ source "$(dirname "$0")/_common.sh"
 cd "$REPO_ROOT"
 DRY=0; [[ "${1:-}" == "--dry-run" ]] && DRY=1
 
-agents=$(paseo_ls_all 2>/dev/null) || { log "reap: paseo unavailable"; exit 0; }
+agents=$(paseo_ls_any 2>/dev/null) || { log "reap: paseo unavailable"; exit 0; }
 if (( HOSTS_ON )); then
   # stale agents: their task carries a lease for another agent → archive where they run, once reachable
   while IFS=$'\t' read -r sh sid stask; do
@@ -50,7 +50,7 @@ log "reap: $n finished agent(s)"
 # Workspaces: archiving an agent leaves its worktree workspace in the Paseo sidebar. Archive a
 # loop worktree workspace once no listed (non-archived) agent uses it. Paseo deletes the worktree,
 # so skip any with uncommitted changes or commits not on a remote branch (never lose work).
-(( DRY )) || agents=$(paseo_ls_all 2>/dev/null) || exit 0
+(( DRY )) || agents=$(paseo_ls_any 2>/dev/null) || exit 0  # any: a worktree someone's own chat works in is in use
 used=$(jq -r '.[] | "\(.host // "-")\t\(.cwd)"' <<<"$agents" | sed "s#\t~#\t$HOME#")
 # Commits of merged PRs: their branches are squash-merged then deleted, so "on a remote branch"
 # alone would keep every finished worktree forever. Closed-unmerged PRs don't count (abandoned work).
