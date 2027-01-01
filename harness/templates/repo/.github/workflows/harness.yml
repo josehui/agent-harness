@@ -20,9 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       # Before any code of the PR runs. HEAD is GitHub's merge commit; its first parent is the base it was merged onto
       # (the event's base.sha can be older). On a push, the base is the pushed commit itself.
       - name: the base commit's harness, tasks and settings
@@ -32,7 +33,7 @@ jobs:
           [ "$PR" = true ] && base=HEAD^1 || base=HEAD
           git worktree add -q --detach "$RUNNER_TEMP/base" "$base"
           [ -x "$RUNNER_TEMP/base/scripts/harness" ] || ln -sfn "$PWD" "$RUNNER_TEMP/first" # the PR that adds the harness
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - run: bash scripts/init.sh
       - name: the task's own verify commands
         if: github.event_name == 'pull_request'
@@ -45,7 +46,7 @@ jobs:
           from="$RUNNER_TEMP/base"; [ -e "$RUNNER_TEMP/first" ] && from="$PWD"
           gate="$("$from/scripts/harness" config --file "$from/.harness.toml" --get check.ci_cmd)"
           echo "+ $gate"; bash -c "$gate"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: check-logs
@@ -61,9 +62,10 @@ jobs:
       contents: read
       pull-requests: write   # to take the approval label off again
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: new commits need a new approval
         if: github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'director-approved')
         env:
