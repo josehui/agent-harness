@@ -30,6 +30,7 @@ except `init`, `upgrade` and `install-skill`, so your version and CI's never dis
 ## `config/merge_policy.toml`
 `[[rule]]` maps path globs to a lane; `[default]` covers the rest; the strictest match wins. `[size]`, `[guards]` and
 labels can only make a PR stricter, except `fast-lane`, which you apply to skip the reviewer on an `agent` PR.
+`harness setup` and `harness loop start` create the labels the process uses on GitHub; `harness doctor` lists missing ones.
 `task_tier_agent` and `no_task_lane` under `[guards]` set a minimum. `harness explain` prints the rules,
 `harness classify --branch <name>` applies them to the current commit.
 

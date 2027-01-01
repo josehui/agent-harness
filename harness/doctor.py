@@ -84,7 +84,7 @@ def checks(offline: bool, quick: bool) -> list[tuple[str, str, str]]:
         wf = root / ".github" / "workflows" / cfg.check.workflow
         add(wf.is_file(), f"CI workflow {cfg.check.workflow}", "set check.workflow in .harness.toml", "error")
         if not offline:
-            out.append(protection())
+            out += [protection(), labels()]
     # An offline check skips the loop: whether it can run is a question about this machine and GitHub, not the repo.
     if not offline:
         found = loop.problems()
@@ -105,6 +105,16 @@ def protection() -> tuple[str, str, str]:
         return "ok", f"{graph.MAIN} is protected (whoever claims tasks needs a bypass to push graph commits)", ""
     fix = "require a PR and the `ci` job; see docs/PROCESS.md in the harness repo for the graph-commit bypass"
     return "warn", f"{graph.MAIN} is not protected: anything with your token can push code to it", fix
+
+
+def labels() -> tuple[str, str, str]:
+    try:
+        missing = tasks.missing_labels()
+    except HarnessConfigError as err:
+        return "warn", f"labels: {err.message}", err.hint
+    if missing:
+        return "warn", f"labels missing on GitHub: {', '.join(missing)}", "harness setup"
+    return "ok", "GitHub has the labels the process uses", ""
 
 
 def main(argv: Sequence[str] | None = None) -> int:

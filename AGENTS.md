@@ -11,6 +11,8 @@ What you cannot see in the code:
   `verify.work_root()` is where the change lives. Mixing them up lets a PR judge itself.
 - **`mutate_main` is the only way to write graph state.** It never touches the caller's branch or files.
 - Tests drive the real CLI in throwaway repos with fake `gh` and `paseo`. Nothing in the suite may reach the network.
+- **This repo is public.** Nothing about the projects that use it goes in here: no names, PR numbers, outages, hosts,
+  paths or people, in files, commits, PR texts or comments. Describe the problem in general terms.
 - `skills/launch-and-watch` is for a machine that runs Paseo; `harness/skill/SKILL.md` ships with the tool.
 
 <!-- harness:begin -->
