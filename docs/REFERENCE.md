@@ -45,14 +45,14 @@ last `graph status --reason`. How it starts decides where it goes:
 | Newest note | Shown as |
 |---|---|
 | `parked: <until what>` | not in "Needs you" and not sent; listed with the reason under "Parked (n)" |
-| has `Director <yyyy-mm-dd>` and no status change after it | parked too: it is decided |
 | has `Director: <what to do>` | "Do <task>", with what follows `Director: ` first |
+| `Director <yyyy-mm-dd>: <decision>` | parked too: it is decided. A note that only mentions an earlier decision is not |
 | anything else | "Answer <task>" and the note |
 
 ```bash
 scripts/harness graph status M1-04 blocked --reason "parked: until M1-02 has run for a week"
 ```
-A parked task stays parked until its status changes; nothing sets it back to `todo` on that date.
+A parked task stays parked until a newer `--reason`, whatever its status; nothing sets it back to `todo` on that date.
 
 ## Upgrading a repo
 `uv tool install --reinstall <this repo>`, then `harness upgrade` in the project. It replaces `harness/`, the harness

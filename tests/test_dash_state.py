@@ -214,6 +214,28 @@ def test_needs_human_waits_for_its_deps(tmp_path: Path) -> None:
         ("why it exists | blocked: Built. Director: run steps 1-3", ("Do", "run steps 1-3 (Built.)"), None),
         ("needs-human: not parked: asks", ("Answer", "not parked: asks"), None),
         ("", ("Answer", "blocked"), None),
+        ("blocked: key? | todo: Director 2026-01-01: use a | b", None, "Director 2026-01-01: use a | b"),
+        # a question that cites an earlier decision, or a decision that leaves a step to the Director, is asked
+        (
+            "needs-human: provider A from Director 2026-01-01 needs a paid key. Director: buy the key",
+            ("Do", "buy the key (provider A from Director 2026-01-01 needs a paid key.)"),
+            None,
+        ),
+        (
+            "blocked: the Director 2026-01-01 choice does not work, which one now?",
+            ("Answer", "the Director 2026-01-01 choice does not work, which one now?"),
+            None,
+        ),
+        (
+            "blocked: Director 2026-01-01 choice fails, which one now?",
+            ("Answer", "Director 2026-01-01 choice fails, which one now?"),
+            None,
+        ),
+        (
+            "blocked: Director 2026-01-01: go. Director: buy the key",
+            ("Do", "buy the key (Director 2026-01-01: go.)"),
+            None,
+        ),
     ],
 )
 def test_newest_note_asks_or_parks(
@@ -226,6 +248,28 @@ def test_newest_note_asks_or_parks(
     assert s["parked"] == ([{"task": "H-01", "why": parked}] if parked else [])
     # its PR at the round limit is the same wait
     assert [n["pr"] for n in s["needs_you"] if n["kind"] == "rounds"] == ([] if parked else [8])
+
+
+@pytest.mark.parametrize(
+    ("head", "at", "body", "listed"),
+    [
+        ("new", "2026-01-03T08:00:00Z", "APPROVE ok", True),
+        ("old", "2026-01-03T08:00:00Z", "APPROVE ok", False),  # pushed since: not approved, whatever the label says
+        ("new", "2026-01-03T07:30:00Z", "APPROVE ok", False),  # recorded for an earlier APPROVE
+        ("new", "2026-01-03T08:00:00Z", "CHANGES: x", False),
+    ],
+)
+def test_approve_the_loop_carried_over_a_rebase_still_asks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, head: str, at: str, body: str, listed: bool
+) -> None:
+    p = pr(7, "t/M0-01-a", "config/merge_policy.toml", [body]) | {"labels": [{"name": "needs-director"}]}
+    p |= {"headRefOid": "new", "commits": [{"committedDate": "2026-01-03T09:00:00Z"}]}
+    monkeypatch.setattr(sys.modules[__name__], "PRS", [p])
+    (tmp_path / "approved").mkdir()
+    (tmp_path / "approved" / "7").write_text(f"{head}\t{at}\n")
+    s = collect(tmp_path)
+    assert [n["do"] for n in s["needs_you"] if n.get("pr") == 7] == (["Merge"] if listed else [])
+    assert (s["prs"][0]["merge_block"] is None) == listed and s["throughput"]["on_director"] == listed
 
 
 def test_do_not_merge_pr_shows_that_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -240,7 +240,8 @@ def _merge(n: int, runner: Runner) -> tuple[int, dict]:
     from harness import dash  # lazy: dash imports this module
 
     raw = json.loads(runner(["gh", "pr", "view", str(n), "--json", dash.PR_FIELDS + ",headRefOid"]))
-    row = dash._prs([raw], policy.load_policy(), graph.GRAPH)[0]
+    approved = Path.home() / f".{_project()}" / "state" / "approved"
+    row = dash._prs([raw], policy.load_policy(), graph.GRAPH, approved)[0]
     if why := merge_block(row):
         raise Refused(409, why)
     # --match-head-commit: a push after the gate makes gh refuse, so unreviewed code can't land.

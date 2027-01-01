@@ -103,8 +103,10 @@ def in_hours(hours: str, tz: str, now: datetime | None = None) -> bool:
     return start <= now.astimezone(ZoneInfo(tz)).strftime("%H:%M") < end
 
 
-def _review(pr: dict) -> tuple[str, int]:
-    """(latest APPROVE/CHANGES verdict after the last commit or 'none', number of CHANGES rounds)."""
+def _review(pr: dict, approved: Path | None = None) -> tuple[str, int]:
+    """(latest APPROVE/CHANGES verdict that holds for the head or 'none', number of CHANGES rounds). It holds when it is
+    newer than the last commit, or when automerge.sh recorded that APPROVE for this head in `approved`/<PR> (a rebase
+    that left the PR's own changes alone)."""
     last_commit = (pr.get("commits") or [{}])[-1].get("committedDate", "")
     # Like own_comments in _common.sh: anyone can comment on a public repo. A PR from this repo is by someone who can push.
     author = (pr.get("author") or {}).get("login")
@@ -114,20 +116,23 @@ def _review(pr: dict) -> tuple[str, int]:
         if author and not pr.get("isCrossRepository") and (c.get("author") or {}).get("login") == author
     ]
     bodies = [c.get("body", "") for c in own]
-    after = [
-        c["body"].split("\n")[0][:40]
-        for c in own
-        if c.get("createdAt", "") > last_commit and re.match(r"^(APPROVE|CHANGES:)", c.get("body", ""))
-    ]
-    return (after[-1] if after else "none"), sum(b.startswith("CHANGES:") for b in bodies)
+    last = next((c for c in reversed(own) if re.match(r"^(APPROVE|CHANGES:)", c.get("body", ""))), None)
+    rounds = sum(b.startswith("CHANGES:") for b in bodies)
+    if not last:
+        return "none", rounds
+    at = last.get("createdAt", "")
+    holds = at > last_commit
+    if not holds and approved and last["body"].startswith("APPROVE") and (f := approved / str(pr["number"])).exists():
+        holds = f.read_text().split() == [pr.get("headRefOid"), at]
+    return (last["body"].split("\n")[0][:40] if holds else "none"), rounds
 
 
-def _prs(raw: list[dict], pol: dict, graph_path: Path) -> list[dict]:
+def _prs(raw: list[dict], pol: dict, graph_path: Path, approved: Path) -> list[dict]:
     out = []
     for p in raw:
         files = [policy.FileStat(f["path"], f["additions"], f["deletions"]) for f in p.get("files", [])]
         labels = [lb["name"] for lb in p.get("labels", [])]
-        verdict, rounds = _review(p)
+        verdict, rounds = _review(p, approved)
         plan = policy.plan_graphs(labels, pol, f"origin/{p.get('baseRefName', 'main')}", p.get("headRefOid", ""))
         res = policy.classify(files, labels, p.get("headRefName", ""), pol, graph_path=graph_path, plan=plan)
         m = re.match(graph.TASK_ID_REGEX, p.get("headRefName", ""))
@@ -300,6 +305,7 @@ def collect(
         "collected_at": datetime.now().astimezone().isoformat(),
     }
     log_path = log_path or loop_log(cfg.project.name)
+    sd = stall_dir or Path.home() / f".{cfg.project.name}" / "state"
     perf_path = perf_path or perf_nightly.state_file(cfg.project.name)
     state["repo_url"] = source("repo_url", lambda: repo_url(runner, remote), "")
 
@@ -352,6 +358,7 @@ def collect(
                 json.loads(runner(["gh", "pr", "list", "--state", "open", "--json", PR_FIELDS])),
                 pol,
                 graph_path or graph.GRAPH,
+                sd / "approved",
             ),
             [],
         )
@@ -475,7 +482,6 @@ def collect(
         ]
 
     needs += source("launch_failures", launch_needs, [])
-    sd = stall_dir or Path.home() / f".{cfg.project.name}" / "state"
     needs += source(
         "stalls",
         lambda: stall_needs(

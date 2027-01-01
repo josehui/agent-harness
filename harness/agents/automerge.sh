@@ -58,7 +58,7 @@ fi
 (( DRY )) || { t=$(python3 -m harness.policy relax-tick 2>&1) || true; [[ -n "$t" ]] && log "$t"; }
 
 # --- helpers ---------------------------------------------------------------------------
-APPROVED_DIR="$SWITCH_DIR/approved"  # <PR> = "<head sha>\t<APPROVE comment createdAt>"
+APPROVED_DIR="$SWITCH_DIR/approved"  # <PR> = "<head sha>\t<APPROVE comment createdAt>"; harness/dash reads it too
 approved_sha() {  # approved_sha <PR> <approve createdAt> → the head that APPROVE was given on, or "" (unknown)
   local f="$APPROVED_DIR/$1" sha at
   [[ -f "$f" ]] || return 0
@@ -170,6 +170,7 @@ for PR in $PRS; do
     if [[ -n "$rr_since" ]] && same_own_patch "$rr_since" "$head"; then
       verdict="${last_v#*$'\t'}"; verdict="${verdict:0:40}"
       log "PR #$PR: re-review skipped (only a merge/rebase of main since APPROVE on ${rr_since:0:7})"; rr_since=""
+      printf '%s\t%s\n' "$head" "${last_v%%$'\t'*}" >"$APPROVED_DIR/$PR"  # the APPROVE holds for this head: the dashboard agrees
     fi
   fi
   # APPROVE-WITH-FOLLOWUP is never valid on T0 (reviewer.md): not an APPROVE there

@@ -234,7 +234,7 @@ def test_merge_refused_409(tmp_path, view, why):
     assert not r.cmds("gh", "pr", "merge")
     assert f"refused: {why}" in (tmp_path / "a.log").read_text()
     # UI reason comes from the same gate function over the same row builder.
-    row = dash._prs([view], actions.policy.load_policy(), actions.graph.GRAPH)[0]
+    row = dash._prs([view], actions.policy.load_policy(), actions.graph.GRAPH, tmp_path)[0]
     assert row["merge_block"] == res["error"]
 
 

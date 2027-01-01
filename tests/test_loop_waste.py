@@ -446,6 +446,9 @@ def test_review_clean_rebase_keeps_approve(repo: tuple[Path, dict[str, str]]) ->
     code, out, calls = run(work, env, "automerge.sh")
     assert "re-review skipped" in out and "→ merge" in out, (code, out, calls)
     assert "pr merge 9" in gh_read(env, "actions")
+    # the dashboard takes "approved" from this record: it names the rebased head, and the next pass agrees
+    assert (state(env) / "approved" / "9").read_text() == f"{head}\t{APPROVE['createdAt']}\n"
+    assert "re-review skipped" in run(work, env, "automerge.sh")[1]
 
 
 def test_review_conflict_resolution_rereviews_with_commit_list(repo: tuple[Path, dict[str, str]]) -> None:
