@@ -343,6 +343,27 @@ def graph(fx: dict, tasks: list[dict]) -> Path:
     return p
 
 
+def test_hosts_from_a_file_outside_git(fx: dict) -> None:
+    """A public repo does not list its machines. Without the file (CI) there is only the local daemon."""
+    tables = fx["policy"].read_text()
+    f = fx["home"] / ".demo/hosts.toml"
+    fx["policy"].write_text('[agents]\nmax_builders = 3\nhosts_file = "~/.demo/hosts.toml"\n')
+    assert hc.load_hosts(fx["policy"])[0] == []
+    r = sh(fx, 'echo "$HOSTS_ON $BUILDER_CAP"')
+    assert r.stdout.split() == ["0", "3"], r.stderr
+    f.write_text(tables[tables.index("[[agents.host]]") :].replace("[[agents.host]]", "[[host]]"))
+    agents(fx, "a", [{"id": "1", "name": "demo: X-01 builder", "status": "running"}])
+    r = sh(fx, 'echo "$HOSTS_ON $BUILDER_CAP"; pick_host builder')
+    assert r.stdout.split() == ["2", "4", "b"], r.stderr
+    f.write_text("[[host\n")
+    r = sh(fx, "true")
+    assert r.returncode == 2 and "hosts.toml" in r.stderr
+    f.write_text("")
+    fx["policy"].write_text(tables.replace("[agents]\n", '[agents]\nhosts_file = "~/.demo/hosts.toml"\n', 1))
+    with pytest.raises(hc.HarnessConfigError, match="both"):
+        hc.load_hosts(fx["policy"])
+
+
 def test_placement_most_free_and_caps(fx: dict) -> None:
     agents(fx, "a", [{"id": "1", "name": "demo: X-01 builder", "status": "running"}])
     hs = hc.Hosts(fx["policy"], "demo")

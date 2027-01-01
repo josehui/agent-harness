@@ -73,6 +73,8 @@ command has to finish by itself and must not ask for permission.
 **Built-in runner.** One background process and one git worktree per agent, in `~/.<name>/agents/`, with the output in
 `<id>.log`. It takes no messages: when a review comes back, a new agent continues on the branch.
 **Paseo.** `harness setup --runner paseo`. Sessions stay open for messages, questions for you arrive in one "Director inbox"
-chat, and `[[agents.host]]` in the merge policy spreads agents over machines.
+chat, and `[[agents.host]]` in the merge policy spreads agents over machines. In a public repo, put those tables in a file
+outside git instead, as `[[host]]`, and name it: `hosts_file = "~/.<name>/hosts.toml"` under `[agents]`. Each machine needs a
+checkout of the repo that follows `main`, and its own cron line for `REAP_LOCAL_ONLY=1 bash harness/agents/reap.sh`.
 
 The dashboard (`harness dash`) is described in [DASHBOARD.md](DASHBOARD.md).

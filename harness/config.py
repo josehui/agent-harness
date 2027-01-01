@@ -292,6 +292,8 @@ def get_config_value(cfg: HarnessConfig, dotted_key: str) -> Any:
 # `[[agents.host]]` in the merge policy: more than one Paseo daemon. No host block = today's single
 # local daemon (the shell helpers in harness/agents/_common.sh then never call into this code).
 # CLI for those helpers: python3 -m harness.config hosts --policy P --project N --graph G <cmd> ...
+# A public repo keeps its machines out of git: `hosts_file = "~/.<project>/hosts.toml"` under [agents] names a file with
+# the same tables as [[host]]. Where that file does not exist (CI, another machine) there is only the local daemon.
 # Secrets: only `env:VAR` / `file:~/.<project>/...` (mode 0600) references live in git; the value
 # reaches `paseo` as env PASEO_PASSWORD, never argv, logs or dash state.
 
@@ -326,6 +328,16 @@ def load_hosts(policy: Path) -> tuple[list[dict], dict]:
     except tomllib.TOMLDecodeError as err:
         raise HarnessConfigError(f"failed to parse {policy}: {err}", hint="fix the TOML syntax") from err
     raw = agents.get("host", [])
+    if ref := agents.get("hosts_file"):
+        if raw:
+            raise HarnessConfigError("both agents.host and agents.hosts_file are set", hint="keep one")
+        path = Path(ref).expanduser()
+        try:
+            raw = tomllib.loads(path.read_text()).get("host", [])
+        except FileNotFoundError:
+            pass
+        except (OSError, tomllib.TOMLDecodeError) as err:
+            raise HarnessConfigError(f"cannot read {path}: {err}", hint="fix it, or remove agents.hosts_file") from err
     if not isinstance(raw, list):
         raise HarnessConfigError("agents.host must be an array of tables", hint="use [[agents.host]]")
     hosts: list[dict] = []
