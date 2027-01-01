@@ -35,7 +35,7 @@ fi
 
 rounds=$(jq -r '[.comments[] | select(.body | test("^CHANGES:"))] | length' <<<"$info")
 
-# Already relayed this exact verdict? The loop only calls this while no commit is newer than the verdict.
+# Already relayed this exact verdict? The loop only calls this while the PR itself has not changed since (merges of main do not count).
 marked_min() {  # marked_min <marker>: minutes since the newest comment with it on this verdict, "" if none
   jq -r --arg m "<!-- $PROJECT:$1 $verdict_id -->" \
     '[.comments[] | select(.body | contains($m)) | .createdAt] | max // empty | (now - fromdateiso8601) / 60 | floor' <<<"$info"

@@ -566,6 +566,14 @@ def test_an_approve_older_than_the_last_commit_does_not_count(monkeypatch: pytes
     assert dash._review(p7) == ("none", 0)
 
 
+@pytest.mark.parametrize(("recorded", "verdict"), [("new", "CHANGES: one"), ("old", "none")])
+def test_changes_the_loop_carried_over_a_merge_of_main_still_hold(tmp_path: Path, recorded: str, verdict: str) -> None:
+    p = pr(7, "t/X-01-a", "a.py", ["CHANGES: one"])
+    p |= {"headRefOid": "new", "commits": [{"committedDate": "2026-01-03T09:00:00Z"}]}
+    (tmp_path / "7").write_text(f"{recorded}\t2026-01-03T08:00:00Z\n")
+    assert dash._review(p, tmp_path) == (verdict, 1)
+
+
 @pytest.mark.parametrize(
     ("rules", "old", "level"),
     [

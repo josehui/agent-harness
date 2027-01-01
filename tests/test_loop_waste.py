@@ -493,14 +493,60 @@ def test_review_unknown_approved_sha_rereviews(repo: tuple[Path, dict[str, str]]
     assert "→ review" in out, out
 
 
-def test_review_changes_always_stands(repo: tuple[Path, dict[str, str]]) -> None:
+OLD_CHANGES = {"body": "CHANGES: add a test", "createdAt": "2026-01-14T09:30:00Z"}
+
+
+def test_review_changes_never_becomes_the_older_approve(repo: tuple[Path, dict[str, str]]) -> None:
     work, env = repo
     approve_on(env, pr_branch(work))
     head = rebase_pr(work, "a.txt", "1\nMAIN\n3\n")
-    changes = {"body": "CHANGES: add a test", "createdAt": "2026-01-14T09:30:00Z"}
-    open_pr(work, env, head, [APPROVE, changes])
+    open_pr(work, env, head, [APPROVE, OLD_CHANGES])
     _, out, _ = run(work, env, "automerge.sh")
     assert "re-review skipped" not in out and "pr merge" not in gh_read(env, "actions"), out
+
+
+@pytest.mark.parametrize("push", ["rebase", "merge with a conflict", "fix"])
+def test_review_changes_stands_until_the_pr_itself_changes(repo: tuple[Path, dict[str, str]], push: str) -> None:
+    work, env = repo
+    (state(env) / "approved").mkdir(exist_ok=True)
+    (state(env) / "approved" / "9").write_text(f"{pr_branch(work)}\t{OLD_CHANGES['createdAt']}\n")
+    if push == "rebase":
+        head = rebase_pr(work, "a.txt", "1\nMAIN\n3\n")
+    else:
+        commit(work, "feature.txt", "main version\n", "main moves")
+        git(work, "push", "-q", "origin", "main")
+        git(work, "checkout", "-q", "t/X-02-x")
+        subprocess.run(["git", "merge", "origin/main"], cwd=work, env={**os.environ, **GIT_ENV}, capture_output=True)
+        head = commit(work, "feature.txt", "both\n", "merge main")
+        if push == "fix":
+            head = commit(work, "test_feature.txt", "t\n", "the test the review asked for")
+        git(work, "push", "-q", "origin", "t/X-02-x")
+        git(work, "checkout", "-q", "main")
+    open_pr(work, env, head, [OLD_CHANGES])
+    _, out, calls = run(work, env, "automerge.sh")
+    if push == "fix":
+        assert "re-review skipped" not in out and "→ review" in out, out
+        assert "the PR was approved" not in calls
+    else:
+        assert "since CHANGES on" in out and "→ fix" in out, out
+        assert "role=reviewer" not in "".join(ln for ln in calls.splitlines() if ln.startswith("PASEO run")), calls
+        assert "→ fix" in run(work, env, "automerge.sh")[1]  # the next pass agrees
+
+
+@pytest.mark.parametrize("verdict", [APPROVE, OLD_CHANGES], ids=["approve", "changes"])
+def test_review_sees_an_indentation_only_commit(repo: tuple[Path, dict[str, str]], verdict: dict) -> None:
+    work, env = repo
+    git(work, "checkout", "-q", "-b", "t/X-02-x", "origin/main")
+    reviewed = commit(work, "feature.py", "if a:\n    b()\nc()\n", "feat")
+    head = commit(work, "feature.py", "if a:\n    b()\n    c()\n", "c only when a")
+    git(work, "push", "-q", "origin", "t/X-02-x")
+    git(work, "checkout", "-q", "main")
+    (state(env) / "approved").mkdir(exist_ok=True)
+    (state(env) / "approved" / "9").write_text(f"{reviewed}\t{verdict['createdAt']}\n")
+    open_pr(work, env, head, [verdict])
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "re-review skipped" not in out and "→ review" in out, out
+    assert "pr merge" not in gh_read(env, "actions")
 
 
 def test_followup_merges_and_adds_todo_task(repo: tuple[Path, dict[str, str]]) -> None:
