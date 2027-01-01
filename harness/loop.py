@@ -101,6 +101,7 @@ def cmd_start(a: argparse.Namespace) -> int:
             "no cron here", hint="harness loop run keeps it in the foreground; harness setup adds cron"
         )
     agree(a.yes)
+    tasks.create_labels()
     if script("--install"):
         raise HarnessConfigError(
             "cron did not take the entry", hint="harness loop run keeps the loop in the foreground"
@@ -115,12 +116,14 @@ def cmd_stop(_a: argparse.Namespace) -> int:
 
 def cmd_once(_a: argparse.Namespace) -> int:
     refuse_unless_ready()
+    tasks.create_labels()
     return script("--clone") or script()
 
 
 def cmd_run(a: argparse.Namespace) -> int:
     refuse_unless_ready()
     agree(a.yes)
+    tasks.create_labels()
     if rc := script("--clone"):
         return rc
     try:

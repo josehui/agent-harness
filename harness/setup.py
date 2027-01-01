@@ -1,4 +1,4 @@
-"""`harness setup`: install what the loop needs, choose the agent, and check that it answers.
+"""`harness setup`: install what the loop needs, choose the agent, check that it answers, create the PR labels.
 
 Shows every command first and asks once. Installs system tools with your package manager (sudo when needed), and the
 agent CLI and Paseo from their makers. Logging in stays with you.
@@ -16,7 +16,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from harness import graph, runner
+from harness import graph, runner, tasks
 from harness.config import HarnessConfigError
 from harness.loop import TOOLS, agents_in_use
 
@@ -225,6 +225,10 @@ def run(a: argparse.Namespace) -> int:
         for t in todo:
             print(f"  {t}")
         return 1
+    if tasks.on_github():
+        tasks.create_labels()
+    else:
+        print("later   the PR labels: created by `harness loop start`, or by harness setup once the repo is on GitHub")
     print("next    harness doctor, then harness loop start")
     return 0
 

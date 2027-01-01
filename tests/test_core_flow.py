@@ -34,6 +34,15 @@ elif a[:2] == ["pr", "comment"]:
     prs[a[2]].setdefault("comments", []).append(opt("--body")); f.write_text(json.dumps(prs))
 elif a[:2] == ["run", "list"]:
     print(json.dumps([{"status": "completed", "conclusion": os.environ.get("GH_MAIN_CI", "success")}]))
+elif a[:2] == ["label", "list"]:
+    print(Path(f"{f}.labels").read_text() if Path(f"{f}.labels").exists() else "")
+elif a[:2] == ["label", "create"]:
+    if os.environ.get("GH_READ_ONLY"):
+        sys.exit("HTTP 403: Resource not accessible")
+    with Path(f"{f}.labels").open("a") as out:
+        out.write(a[2] + "\n")
+elif a[0] == "api":
+    sys.exit("fake gh: no api")
 else:
     sys.exit(f"fake gh: unexpected {a}")
 """

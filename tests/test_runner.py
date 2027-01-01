@@ -182,6 +182,28 @@ def test_setup_checks_that_the_agent_answers(e: Env, repo: Path) -> None:  # noq
     assert "Invalid API key" in out and "log in: run `claude` once" in out
 
 
+def test_labels_are_created_once_and_doctor_names_missing_ones(e: Env, repo: Path) -> None:  # noqa: F811
+    """Without `director-approved` on GitHub nobody can approve the first director-lane PR."""
+    (e.tmp / "bin/fake").write_text("#!/usr/bin/env bash\necho READY\n")
+    (e.tmp / "bin/crontab").write_text("#!/usr/bin/env bash\n[[ $1 == -l ]] || cat > /dev/null\n")
+    (e.tmp / "bin/crontab").chmod(0o755)
+    have = e.tmp / "prs.json.labels"
+    have.write_text("bug\nPlan\n")
+    out = e.h(repo, "doctor", "--quick")
+    assert "labels missing on GitHub: director-approved, needs-director" in out and "fix: harness setup" in out
+    assert "403" in e.h(repo, "setup", rc=1, GH_READ_ONLY="1")
+    assert "created labels on GitHub: director-approved" in e.h(repo, "setup")
+    names = have.read_text().split()
+    assert {"bug", "Plan", "director-approved", "needs-human", "automerged", "tier:T2"} <= set(names)
+    assert "plan" not in names and len(names) == len(set(names))  # GitHub ignores case
+    assert "created labels" not in e.h(repo, "setup") and have.read_text().split() == names
+    assert "GitHub has the labels" in e.h(repo, "doctor", "--quick")
+    have.write_text("")
+    assert "created labels" in e.h(repo, "loop", "start", "--yes")  # the repo got to GitHub after setup
+    e.sh(repo, "git", "remote", "remove", "origin")
+    assert "later   the PR labels" in e.h(repo, "setup")
+
+
 def test_set_key_adds_a_missing_section(tmp_path: Path) -> None:
     f = tmp_path / "a.toml"
     f.write_text('[project]\nname = "x"  # keep\n')

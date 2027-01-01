@@ -29,6 +29,16 @@ from harness.config import HarnessConfigError
 CONTRACT_TIERS = ("T0", "T1")
 KEEP = "--no-overwrite-ignore"  # git replaces ignored files (.env) without a word unless told not to
 CONTRACT_TEMPLATE = "work/contracts/_TEMPLATE.md"
+# The PR and issue labels the process reads or sets. `gh` refuses a label the repo does not have.
+LABELS = {
+    "director-approved": ("0E8A16", "The Director approves this PR (a new push removes it)"),
+    "needs-director": ("D93F0B", "Waits for the Director"),
+    "needs-human": ("B60205", "Agents are stuck: needs a decision"),
+    "plan": ("1D76DB", "Changes tasks or what done means"),
+    "fast-lane": ("FBCA04", "The Director skips the reviewer on an agent-lane PR"),
+    "automerged": ("C5DEF5", "Merged by the loop"),
+    "tier:T2": ("EDEDED", "Ordinary code; set on the loop's own revert PRs"),
+}
 
 
 def _fail(cmd: str, why: str, hint: str = "", code: int = 3) -> int:
@@ -48,6 +58,25 @@ def on_github() -> bool:
 
 def gh(*a: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["gh", *a], cwd=cwd or graph.ROOT, capture_output=True, text=True)
+
+
+def missing_labels() -> list[str]:
+    r = gh("label", "list", "--limit", "1000", "--json", "name", "--jq", ".[].name")
+    if r.returncode:
+        raise HarnessConfigError("cannot read the repo's labels", hint=r.stderr.strip() or "gh auth status")
+    have = {x.lower() for x in r.stdout.splitlines()}  # GitHub ignores case in label names
+    return [name for name in LABELS if name.lower() not in have]
+
+
+def create_labels() -> None:
+    """Add what is missing; labels that exist keep their color and description."""
+    for name in (missing := missing_labels()):
+        color, about = LABELS[name]
+        r = gh("label", "create", name, "--color", color, "--description", about)
+        if r.returncode:
+            raise HarnessConfigError(f"cannot create the label {name}", hint=r.stderr.strip() or "gh auth status")
+    if missing:
+        print(f"created labels on GitHub: {', '.join(missing)}")
 
 
 def fetch() -> None:
