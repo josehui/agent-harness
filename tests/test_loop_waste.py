@@ -533,6 +533,22 @@ def test_review_changes_stands_until_the_pr_itself_changes(repo: tuple[Path, dic
         assert "→ fix" in run(work, env, "automerge.sh")[1]  # the next pass agrees
 
 
+@pytest.mark.parametrize("verdict", [APPROVE, OLD_CHANGES], ids=["approve", "changes"])
+def test_review_sees_an_indentation_only_commit(repo: tuple[Path, dict[str, str]], verdict: dict) -> None:
+    work, env = repo
+    git(work, "checkout", "-q", "-b", "t/X-02-x", "origin/main")
+    reviewed = commit(work, "feature.py", "if a:\n    b()\nc()\n", "feat")
+    head = commit(work, "feature.py", "if a:\n    b()\n    c()\n", "c only when a")
+    git(work, "push", "-q", "origin", "t/X-02-x")
+    git(work, "checkout", "-q", "main")
+    (state(env) / "approved").mkdir(exist_ok=True)
+    (state(env) / "approved" / "9").write_text(f"{reviewed}\t{verdict['createdAt']}\n")
+    open_pr(work, env, head, [verdict])
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "re-review skipped" not in out and "→ review" in out, out
+    assert "pr merge" not in gh_read(env, "actions")
+
+
 def test_followup_merges_and_adds_todo_task(repo: tuple[Path, dict[str, str]]) -> None:
     work, env = repo
     head = pr_branch(work)

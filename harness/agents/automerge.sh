@@ -64,9 +64,9 @@ verdict_sha() {  # verdict_sha <PR> <verdict createdAt> → the head that verdic
   [[ -f "$f" ]] || return 0
   IFS=$'\t' read -r sha at <"$f"; [[ "$at" == "$2" ]] && echo "$sha"; return 0
 }
-own_patch_id() {  # own_patch_id <sha>: patch-id of the PR's own changes (merge-base with origin/main..sha)
+own_patch_id() {  # own_patch_id <sha>: patch-id of the PR's own changes (merge-base with origin/main..sha), indentation included
   local mb; mb=$(git merge-base origin/main "$1" 2>/dev/null) || return 1
-  git diff "$mb" "$1" | git patch-id --stable | cut -d' ' -f1
+  git diff "$mb" "$1" | git patch-id --verbatim | cut -d' ' -f1
 }
 same_own_patch() {  # same_own_patch <reviewed sha> <head>: true only when both are readable and equal (fail closed)
   git fetch -q origin main 2>/dev/null || true
