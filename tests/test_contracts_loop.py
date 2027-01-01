@@ -413,7 +413,10 @@ def test_reap_archives_closed_and_finished_keeps_live_work(repo: tuple[Path, dic
 def test_reap_archives_unused_clean_workspaces_only(repo: tuple[Path, dict[str, str]], tmp_path: Path) -> None:
     work, env = repo
     gh = Path(env["PATH"].split(":")[0]) / "gh"
-    gh.write_text('#!/usr/bin/env bash\n[[ "$*" == *merged* ]] && cat "$LANDED" || echo 62\n')
+    # no merged PR for any --head: "local" and "abandoned" stay unpushed work
+    gh.write_text(
+        '#!/usr/bin/env bash\n[[ "$*" == *--head* ]] && exit 0\n[[ "$*" == *merged* ]] && cat "$LANDED" || echo 62\n'
+    )
     gh.chmod(0o755)
     used, done, dirty = (tmp_path / n for n in ("used", "done", "dirty"))
     for d in (done, dirty):
@@ -486,7 +489,7 @@ def test_resubmission_with_notes_under_review_is_rereviewed_not_rerelayed(
 
 def test_reap_archives_reviewer_copy_of_squash_merged_pr(repo: tuple[Path, dict[str, str]], tmp_path: Path) -> None:
     """A reviewer worktree with a local (rebased) copy of a PR + a review-note commit, after the PR was
-    squash-merged and its branch deleted: same content → archive. Different code → keep."""
+    squash-merged and its branch deleted: HEAD is parked on origin, then archived. Detached HEAD → keep."""
     work, env = repo
     gh = Path(env["PATH"].split(":")[0]) / "gh"
     same, other, detached = tmp_path / "rev-same", tmp_path / "rev-other", tmp_path / "rev-det"
@@ -526,6 +529,8 @@ def test_reap_archives_reviewer_copy_of_squash_merged_pr(repo: tuple[Path, dict[
     )
     r = subprocess.run(["bash", "harness/agents/reap.sh"], cwd=work, env=env, capture_output=True, text=True)
     log = Path(env["FAKE_LOG"]).read_text().splitlines()
-    assert {ln.split()[1] for ln in log if ln.startswith("wsarchived")} == {"same"}, r.stdout + r.stderr
-    assert "differ from merged PR" in r.stdout and "detached HEAD" in r.stdout
+    assert {ln.split()[1] for ln in log if ln.startswith("wsarchived")} == {"same", "other"}, r.stdout + r.stderr
+    assert "detached HEAD" in r.stdout
+    backups = git(work, "ls-remote", "origin", "refs/archive/*")
+    assert all(git(d, "rev-parse", "HEAD").strip() in backups for d in (same, other)), backups
     assert sorted(heads.read_text().split()) == ["t/X-08-x", "t/X-09-x"]  # "-1" suffix stripped, never ""

@@ -70,7 +70,7 @@ while IFS=$'\t' read -r wid whost cwd name; do
   grep -qxF -- "$whost"$'\t'"$cwd" <<<"$used" && continue
   if host_is_remote "$whost"; then
     # ponytail: remote workspaces are archived only when ssh proves them clean AND pushed; the
-    # squash-merge content check below stays local-only. Upgrade: run it over ssh too.
+    # squash-merge backup-and-archive below stays local-only. Upgrade: run it over ssh too.
     rst=$(host_git "$whost" "$cwd" status --porcelain 2>/dev/null) && rbr=$(host_git "$whost" "$cwd" branch -r --contains HEAD 2>/dev/null) \
       || { log "reap: keep workspace $name on $whost (cannot read it)"; continue; }
     [[ -z "$(real_changes "$rst")" && -n "$rbr" ]] || { log "reap: keep workspace $name on $whost (uncommitted or unpushed)"; continue; }
@@ -80,21 +80,21 @@ while IFS=$'\t' read -r wid whost cwd name; do
     head=$(git -C "$cwd" rev-parse HEAD 2>/dev/null || true)
     if [[ -z "$(git -C "$cwd" branch -r --contains HEAD 2>/dev/null)" ]] && ! in_landed "$cwd" "$head"; then
       # Reviewer/fixer worktrees hold local copies of a PR's commits (rebased/amended, so other hashes) plus
-      # note commits, and the PR was squash-merged and its branch deleted. Hashes can't prove it landed;
-      # content can: archive if the branch's PR is merged and every non-note file the worktree changed
-      # vs its merge-base has exactly that content in the PR's squash commit on main.
-      br=$(git -C "$cwd" branch --show-current 2>/dev/null | sed -E 's/-[0-9]+$//')
+      # note commits, and the PR was squash-merged and its branch deleted. Nothing can prove line by line that
+      # it all landed, so don't try: once the branch's PR is merged, park HEAD on origin, then archive.
+      branch=$(git -C "$cwd" branch --show-current 2>/dev/null || true)
+      br=$(sed -E 's/-[0-9]+$//' <<<"$branch")
       # Detached HEAD: `gh pr list --head ""` matches any merged PR, so it can't prove anything.
       if [[ -z "$br" ]]; then log "reap: keep workspace $name (detached HEAD, unpushed commits)"; continue; fi
       mc=$(gh pr list --state merged --head "$br" --limit 1 --json mergeCommit -q '.[0].mergeCommit.oid // empty' 2>/dev/null || true)
       if [[ -z "$mc" ]]; then log "reap: keep workspace $name (unpushed commits)"; continue; fi
-      mb=$(git -C "$cwd" merge-base HEAD origin/main 2>/dev/null || true)
-      same=1
-      while read -r f; do
-        [[ -z "$f" ]] && continue
-        [[ "$(git -C "$cwd" rev-parse -q "HEAD:$f" 2>/dev/null)" == "$(git -C "$cwd" rev-parse -q "$mc:$f" 2>/dev/null)" ]] || { same=0; break; }
-      done < <(git -C "$cwd" diff --name-only "${mb:-HEAD}" HEAD 2>/dev/null | grep -vE '^work/(reviews|progress|contracts|notes|graph\.json)' || true)
-      if (( ! same )); then log "reap: keep workspace $name (unpushed commits differ from merged PR)"; continue; fi
+      # sha in the ref name: a later worktree on the same branch never collides with an earlier backup
+      ref="refs/archive/$branch/${head:0:12}"
+      if (( ! DRY )); then
+        git -C "$cwd" push -q --no-verify origin "HEAD:$ref" 2>/dev/null \
+          || { log "reap: keep workspace $name (cannot push backup $ref)"; continue; }
+        log "reap: backed up $name to $ref"
+      fi
     fi
   fi
   if (( DRY )); then log "reap: would archive workspace $name"; else
