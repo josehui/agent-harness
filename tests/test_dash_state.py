@@ -108,7 +108,13 @@ AGENTS = [
 
 def canned(cmd: list[str]) -> str:
     if cmd[:3] == ["gh", "pr", "list"]:
-        return json.dumps(RELAXED_MERGED if "merged-relaxed" in cmd else PRS)
+        if "merged-relaxed" in cmd:
+            return json.dumps(RELAXED_MERGED)
+        assert "commits" not in cmd[cmd.index("--json") + 1]  # 30 GraphQL points a poll
+        return json.dumps([{k: v for k, v in p.items() if k != "commits"} for p in PRS])
+    if cmd[:3] == ["gh", "api", "graphql"]:
+        nodes = [{"number": p["number"], "commits": {"nodes": [{"commit": p["commits"][-1]}]}} for p in PRS]
+        return json.dumps({"data": {"repository": {"pullRequests": {"nodes": nodes}}}})
     if cmd[:2] == ["paseo", "ls"]:
         return json.dumps(AGENTS)
     if cmd[:3] == ["paseo", "provider", "models"]:

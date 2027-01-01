@@ -16,6 +16,7 @@ echo "$(basename "$0") $*" >> "$FAKE_LOG"
 case "$(basename "$0") $1 $2" in
   "gh pr list") if [[ "$*" == *merged* ]]; then cat "$FAKE_RELAXED"; else cat "$FAKE_PRS"; fi ;;
   "gh pr view") echo "title of $3" ;;
+  "gh api graphql") jq '{data: {repository: {pullRequests: {nodes: [.[] | {number, commits: {nodes: [{commit: .commits[-1]}]}}]}}}}' "$FAKE_PRS" ;;
   "gh run list") if [[ "$*" == *--commit* ]]; then echo "${FAKE_RUNS:-[]}"; else echo '[]'; fi ;;
   "gh repo view") echo https://github.com/o/r ;;
   "paseo ls"*) cat "$FAKE_AGENTS" ;;
