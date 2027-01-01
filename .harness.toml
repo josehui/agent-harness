@@ -2,6 +2,7 @@
 [project]
 name = "agent-harness"
 main_branch = "main"
+paseo_root = "~/src/agent-harness"   # the checkout registered in Paseo
 
 [check]
 cmd = "bash scripts/check.sh"
@@ -13,3 +14,6 @@ dir = "agents/prompts"
 
 [policy]
 file = "config/merge_policy.toml"
+
+[agents]
+runner = "paseo"
