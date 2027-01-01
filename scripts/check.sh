@@ -5,11 +5,11 @@ set -uo pipefail
 SECONDS=0   # bash inherits it from the environment
 cd "$(dirname "$0")/.."
 mkdir -p .logs
-# The fleet's tests take minutes. CI runs them always; here only when the branch touches what they cover.
-FLEET=(agent_shell ask_director contracts_loop dash_actions dash_install dash_state hosts loop_waste perf_nightly rebase requests_loop)
+# The loop's tests take minutes. CI runs them always; here only when the branch touches what they cover.
+LOOP=(agent_shell ask_director contracts_loop dash_actions dash_install dash_state hosts loop_waste perf_nightly rebase requests_loop runner)
 SKIP=""
-if [[ -z "${CI:-}" ]] && git diff --quiet main -- harness/agents harness/dash harness/perf_nightly.py harness/config.py harness/graph.py harness/policy.py; then
-  SKIP=$(printf -- '--ignore=tests/test_%s.py ' "${FLEET[@]}")
+if [[ -z "${CI:-}" ]] && git diff --quiet main -- harness/agents harness/dash harness/perf_nightly.py harness/runner.py harness/loop.py harness/setup.py harness/config.py harness/graph.py harness/policy.py; then
+  SKIP=$(printf -- '--ignore=tests/test_%s.py ' "${LOOP[@]}")
 fi
 export SKIP
 # name|command   (all steps run, so one pass shows every problem)

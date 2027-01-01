@@ -32,7 +32,8 @@ if [[ -n "${agent:-}" && "$status" != idle ]]; then
   # queue: never interrupt the turn it is in
   px "$agent_host" send "$agent" --no-wait --behavior queue "PR #$PR (branch $branch) conflicts with main. Before you finish: git fetch, git merge origin/main, resolve by intent (keep both sides' changes; for work/graph.json take main's version plus only the tasks this branch adds), run \`$CHECK_PRE_PUSH_CMD\`, push." >/dev/null \
     && gh pr comment "$PR" --body "Merge conflict with main: told the agent already working on this PR. $told" >/dev/null \
-    && log "rebase: PR #$PR conflicts: told its running agent $agent to merge main"
+    && log "rebase: PR #$PR conflicts: told its running agent $agent to merge main" \
+    || log "rebase: PR #$PR conflicts: its agent $agent is running and could not be told; leaving it"  # the built-in runner takes no messages
   exit 0
 fi
 

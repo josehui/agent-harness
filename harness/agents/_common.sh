@@ -13,10 +13,10 @@ if [[ -n "${HARNESS_CONFIG:-}" && ! -f "$HARNESS_CONFIG" ]]; then
 fi
 hcfg() { "$REPO_ROOT/scripts/harness" config --file "${HARNESS_CONFIG:-$REPO_ROOT/.harness.toml}" --get "$1"; }
 # Every key the loop needs, in one `harness config` call (NUL-separated: a command may span lines).
-PROJECT=""; PROMPTS_REL=""; _root=""; CI_WORKFLOW=""; CHECK_CMD=""; CHECK_CI_CMD=""; CHECK_PRE_PUSH_CMD=""; RELAY_RETRY_MIN=""
-{ for _k in PROJECT PROMPTS_REL _root CI_WORKFLOW CHECK_CMD CHECK_CI_CMD CHECK_PRE_PUSH_CMD RELAY_RETRY_MIN; do IFS= read -r -d '' "$_k"; done; } < <(
+PROJECT=""; PROMPTS_REL=""; _root=""; RUNNER=""; CI_WORKFLOW=""; CHECK_CMD=""; CHECK_CI_CMD=""; CHECK_PRE_PUSH_CMD=""; RELAY_RETRY_MIN=""
+{ for _k in PROJECT PROMPTS_REL _root RUNNER CI_WORKFLOW CHECK_CMD CHECK_CI_CMD CHECK_PRE_PUSH_CMD RELAY_RETRY_MIN; do IFS= read -r -d '' "$_k"; done; } < <(
   "$REPO_ROOT/scripts/harness" config --file "${HARNESS_CONFIG:-$REPO_ROOT/.harness.toml}" --json \
-  | python3 -c "import json,sys;c=json.load(sys.stdin);p,k=c['project'],c['check'];print(p['name'],c['prompts']['dir'],p['paseo_root'],k['workflow'],k['cmd'],k['ci_cmd'],k['pre_push_cmd'],c['loop']['relay_retry_minutes'],sep='\0',end='\0')"
+  | python3 -c "import json,sys;c=json.load(sys.stdin);p,k=c['project'],c['check'];print(p['name'],c['prompts']['dir'],p['paseo_root'],c['agents']['runner'],k['workflow'],k['cmd'],k['ci_cmd'],k['pre_push_cmd'],c['loop']['relay_retry_minutes'],sep='\0',end='\0')"
 ) || true
 [[ -n "$PROJECT" ]] || _cfg_die "project.name is empty" "set [project] name in ${HARNESS_CONFIG:-$REPO_ROOT/.harness.toml}"
 # PROMPTS_REL: repo-relative, as used in agent prompts
@@ -36,6 +36,12 @@ prompt_ref() {  # path an agent should follow for role $1: project override if p
 # otherwise Paseo creates a second project. Worktrees branch off origin refs, so the state of
 # that checkout's working tree doesn't matter.
 PASEO_PROJECT_ROOT="${HARNESS_PASEO_PROJECT_ROOT:-${_root/#\~/$HOME}}"
+# Which runner starts agents (harness/runner.py, kind()): Paseo, or the built-in one, which needs no registered
+# checkout and gives each agent a worktree of the clone this script runs from.
+if [[ "$RUNNER" == auto ]]; then if [[ -n "$PASEO_PROJECT_ROOT" ]]; then RUNNER=paseo; else RUNNER=local; fi; fi
+if [[ "$RUNNER" == local ]]; then
+  RUNNER_CMD=("$REPO_ROOT/scripts/harness" runner); PASEO_PROJECT_ROOT="$REPO_ROOT"
+else RUNNER_CMD=(paseo); fi
 if [[ ! -d "${PASEO_PROJECT_ROOT:-/nonexistent}/.git" ]]; then
   echo "WARN agents: '$PASEO_PROJECT_ROOT' is not a git checkout; launching from $REPO_ROOT (Paseo may show a 2nd '$PROJECT' project)" >&2
   PASEO_PROJECT_ROOT="$REPO_ROOT"
@@ -92,8 +98,9 @@ NIGHT_TIERS="${HARNESS_NIGHT_TIERS:-$(_pol_agents night_tiers T2,T3)}"
 MAX_OPEN_PRS="${HARNESS_MAX_OPEN_PRS:-$(_pol_agents max_open_prs 5)}"
 MAX_OPEN_DIRECTOR_PRS="${HARNESS_MAX_OPEN_DIRECTOR_PRS:-$(_pol_agents max_open_director_prs 3)}"
 
-# --- Paseo access: the ONLY place harness/agents talks to `paseo` (except schedules.sh / kickoff.sh) ---
-# No [[agents.host]] block: plain `paseo …` on the local daemon, exactly as before.
+# --- Runner access: the ONLY place harness/agents talks to `paseo` (except schedules.sh) or to the built-in runner,
+# which takes the same arguments ---
+# No [[agents.host]] block: plain `$RUNNER_CMD …` on this machine.
 # With hosts: every call goes through `python3 -m harness.config hosts`, which adds --host and passes
 # the host's secret as env PASEO_PASSWORD (never argv). Agents in listings carry `.host`.
 HOST_NAMES=(); declare -A HOST_PASEO=() HOST_SSH=() HOST_ROOT=()
@@ -124,16 +131,16 @@ px() {  # px <host|""|-> <paseo args…>: one paseo call on that host's daemon (
     env -u PASEO_AGENT_ID -u PASEO_AGENT_CWD -u PASEO_WORKSPACE_ID PYTHONPATH="$REPO_ROOT" \
       python3 -W ignore::RuntimeWarning -m harness.config hosts --policy "$POLICY_FILE" --project "$PROJECT" exec "$h" -- "$@"
   else
-    env -u PASEO_AGENT_ID -u PASEO_AGENT_CWD -u PASEO_WORKSPACE_ID paseo "$@"
+    env -u PASEO_AGENT_ID -u PASEO_AGENT_CWD -u PASEO_WORKSPACE_ID "${RUNNER_CMD[@]}" "$@"
   fi
 }
 paseo_ls_all() {  # paseo_ls_all [--label k=v …] → JSON list over every host, each agent tagged .host
-  if (( HOSTS_ON )); then _hosts ls -- "$@"; else paseo ls -g "$@" --json; fi
+  if (( HOSTS_ON )); then _hosts ls -- "$@"; else "${RUNNER_CMD[@]}" ls -g "$@" --json; fi
 }
 paseo_send() { px "$1" send "$2" --no-wait "$3"; }            # paseo_send <host> <agent> <message>
 paseo_archive() { local h="$1"; shift; px "$h" archive "$@"; }   # paseo_archive <host> [--force] <agent>
 paseo_ws_ls_all() {  # every up host's `workspace ls --json`, merged, tagged .host
-  if (( HOSTS_ON )); then _hosts ws; else paseo workspace ls --json; fi
+  if (( HOSTS_ON )); then _hosts ws; else "${RUNNER_CMD[@]}" workspace ls --json; fi
 }
 pick_host() {  # pick_host <role> [task] → host name ("" when no hosts); no eligible host → why, return 1
   (( HOSTS_ON )) || { echo ""; return 0; }
@@ -379,7 +386,7 @@ paseo_launch() {  # paseo_launch <workspace-title> [--on <host>] <paseo run args
   # --mode build is an OpenCode mode; other CLIs (omp: full|...) reject it, so they keep their default mode.
   local provider="" kept=()
   for i in "${!args[@]}"; do [[ "${args[$i]}" == --provider ]] && provider="${args[i+1]:-}"; done
-  if [[ -n "$provider" && "${provider%%/*}" != opencode ]]; then
+  if [[ -n "$provider" && ( "${provider%%/*}" != opencode || "$RUNNER" == local ) ]]; then
     for ((i = 0; i < ${#args[@]}; i++)); do
       if [[ "${args[$i]}" == --mode ]]; then i=$((i + 1)); else kept+=("${args[$i]}"); fi
     done
@@ -402,7 +409,7 @@ paseo_launch() {  # paseo_launch <workspace-title> [--on <host>] <paseo run args
   fi
   _launch_state "$atitle"
   wks=$(grep -oE 'wks_[0-9a-f]+' <<<"$out" | head -1 || true)  # no new workspace → no id (not an error)
-  if [[ -n "$wks" && -n "$title" ]]; then
+  if [[ -n "$wks" && -n "$title" ]]; then  # Paseo only: the built-in runner prints no wks_ id
     px "$host" workspace rename "$wks" "$title" >/dev/null 2>&1 \
       || log "WARN could not rename workspace $wks"
   fi

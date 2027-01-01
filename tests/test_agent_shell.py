@@ -173,7 +173,7 @@ def review(args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 
 def launched(r: subprocess.CompletedProcess[str]) -> list[str]:
-    return [ln for ln in r.stdout.splitlines() if "paseo run" in ln]
+    return [ln for ln in r.stdout.splitlines() if "agent run" in ln]
 
 
 @pytest.mark.invariant

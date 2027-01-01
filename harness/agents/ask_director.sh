@@ -11,7 +11,7 @@ source "$(dirname "$0")/_common.sh"
 cd "$REPO_ROOT"
 
 { read -r on; read -r host; } < <(hcfg agents.inbox; hcfg agents.director_host) || true
-[[ "${on:-}" == true ]] || exit 0
+[[ "${on:-}" == true && "$RUNNER" == paseo ]] || exit 0  # needs a chat: without Paseo, `harness status` and the dashboard list the waits
 asks() { PYTHONPATH="$REPO_ROOT" python3 -m harness.dash.asks "$@"; }
 # the live inbox: oldest if ever more than one; archived (not listed) and down hosts don't count. `closed` does:
 # Paseo unloads an agent after ~1 h idle and a send wakes it (skipping it started a new inbox every hour)

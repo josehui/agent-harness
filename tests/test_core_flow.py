@@ -118,10 +118,13 @@ def test_new_repo_is_green_and_lean(e: Env, solo: Path) -> None:
     assert e.sh(solo, "git", "status", "--porcelain") == ""
     assert "check ok" in e.sh(solo, "bash", "scripts/check.sh")
     assert "0 errors" in e.h(solo, "doctor")
-    for fleet_only in ("harness/agents", "harness/dash", "scripts/agents", "scripts/graph.py", "harness/templates"):
-        assert not (solo / fleet_only).exists(), fleet_only
+    assert not (solo / "harness/templates").exists()
+    assert (solo / "scripts/agents/merge_loop.sh").exists() and "[agents]" in (
+        solo / "config/merge_policy.toml"
+    ).read_text()
     assert "{{" not in (solo / ".harness.toml").read_text() + (solo / "AGENTS.md").read_text()
-    assert "--fleet" in e.h(solo, "dash", rc=2)
+    out = e.h(solo, "loop", "start", "--yes", rc=1)  # says what is missing instead of starting half a loop
+    assert "no GitHub remote" in out and "gh repo create" in out, out
 
 
 def test_solo_cycle_needs_evidence_then_approval_then_lands(e: Env, solo: Path) -> None:
@@ -629,13 +632,17 @@ def test_upgrade_refreshes_harness_files_only(e: Env, solo: Path) -> None:
     assert "harness/local.py" in e.installed(solo, "upgrade", rc=1)
 
 
-def test_upgrade_can_add_the_fleet(e: Env, solo: Path) -> None:
-    e.installed(solo, "upgrade", "--fleet")
-    e.commit(solo, {}, "chore: fleet")
+def test_upgrade_adds_the_loop_to_a_repo_from_before_it(e: Env, solo: Path) -> None:
+    pol = solo / "config/merge_policy.toml"
+    pol.write_text(pol.read_text().split("# --- Loop")[0])
+    e.sh(solo, "git", "rm", "-rq", "harness/agents", "scripts/agents", "scripts/graph.py")
+    e.commit(solo, {}, "chore: as it was")
+    e.installed(solo, "upgrade")
+    e.commit(solo, {}, "chore: upgrade")
     for f in ("merge_loop.sh", "dispatch.sh", "contracts.sh", "orphans.sh", "reap.sh", "rebase.sh", "ci_fix.sh"):
         assert os.access(solo / "scripts/agents" / f, os.X_OK), f
-    pol = e.sh(solo, sys.executable, "-c", "import tomllib;print(tomllib.load(open('config/merge_policy.toml','rb')))")
-    assert "max_builders" in pol and "'automerge_enabled': False" in pol
+    out = e.sh(solo, sys.executable, "-c", "import tomllib;print(tomllib.load(open('config/merge_policy.toml','rb')))")
+    assert "max_builders" in out and "'automerge_enabled': False" in out
     assert "M0: not planned" in e.sh(solo, sys.executable, "scripts/graph.py", "summary")
     e.sh(solo, "bash", "-c", "source harness/agents/_common.sh && prompt_ref builder")
 

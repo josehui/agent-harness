@@ -22,7 +22,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from harness import ci_status, graph, perf_nightly, policy
-from harness.config import HarnessConfig, HarnessConfigError, list_agents, load_runtime_config
+from harness.config import HarnessConfig, HarnessConfigError, list_agents, load_runtime_config, local_runner
 from harness.config import agent_models as config_agent_models
 from harness.dash import actions, looplog
 
@@ -84,7 +84,7 @@ def model_catalog(runner: Runner, now: float | None = None) -> dict[str, list[di
     if _CATALOG and t - _CATALOG["at"] < 600:
         return _CATALOG["data"]
     out: dict[str, list[dict]] = {}
-    for p in MODEL_PROVIDERS:
+    for p in MODEL_PROVIDERS if local_runner() == ["paseo"] else ():  # the built-in runner has no model list
         try:
             ms = json.loads(runner(["paseo", "provider", "models", p, "--json"]))
         except (subprocess.SubprocessError, OSError, ValueError):

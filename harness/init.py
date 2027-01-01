@@ -17,8 +17,7 @@ from harness.config import HarnessConfigError, load_runtime_config
 
 HARNESS_DIR = Path(__file__).resolve().parent
 TEMPLATES = HARNESS_DIR / "templates"
-CORE, FLEET = TEMPLATES / "repo", TEMPLATES / "fleet"
-FLEET_ONLY = ("agents", "dash", "perf_nightly.py")  # package parts only the Paseo fleet needs
+CORE = TEMPLATES / "repo"
 SHIMS = "scripts"  # harness-owned files under scripts/ in the templates: `upgrade` refreshes these too
 OWN_SCRIPTS = ("scripts/check.sh", "scripts/init.sh")  # ... except these, which belong to the project
 SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.config/opencode/skills")
@@ -92,23 +91,18 @@ def gate_files(target: Path, check_cmd: str) -> list[str]:
     return out
 
 
-def has_fleet(target: Path) -> bool:
-    return (target / "harness" / "agents").is_dir()
-
-
-def copy_package(target: Path, fleet: bool) -> None:
+def copy_package(target: Path) -> None:
     """Replace target/harness with this version. The copy is pinned: a repo changes harness only by `upgrade`."""
-    skip = ["__pycache__", "templates", "skill", *(() if fleet else FLEET_ONLY)]
+    skip = ["__pycache__", "templates", "skill"]
     dst = target / "harness"
     if dst.exists():
         shutil.rmtree(dst)
     shutil.copytree(HARNESS_DIR, dst, ignore=shutil.ignore_patterns(*skip))
 
 
-def template_files(fleet: bool) -> list[tuple[Path, Path]]:
+def template_files() -> list[tuple[Path, Path]]:
     """[(template file, repo-relative destination)]"""
-    roots = [CORE, FLEET] if fleet else [CORE]
-    return sorted(((p, p.relative_to(r)) for r in roots for p in r.rglob("*") if p.is_file()), key=lambda x: x[1])
+    return sorted(((p, p.relative_to(CORE)) for p in CORE.rglob("*") if p.is_file()), key=lambda x: x[1])
 
 
 def write(src: Path, dst: Path, values: dict[str, str]) -> None:
@@ -117,17 +111,13 @@ def write(src: Path, dst: Path, values: dict[str, str]) -> None:
     dst.chmod(src.stat().st_mode)
 
 
-def init(
-    target: Path, name: str, prefix: str = "M", fleet: bool = False, check_cmd: str = ""
-) -> tuple[list[str], list[str]]:
+def init(target: Path, name: str, prefix: str = "M", check_cmd: str = "") -> tuple[list[str], list[str]]:
     """Add the harness to `target`, never overwriting a file. Returns (written, kept as they were)."""
     if (target / "harness").exists():
         if (target / ".harness.toml").exists():
-            raise HarnessConfigError(f"{target} already has the harness", hint="harness upgrade [--fleet]")
+            raise HarnessConfigError(f"{target} already has the harness", hint="harness upgrade")
         raise HarnessConfigError(f"{target}/harness exists and is not this tool", hint="rename that directory first")
     main = main_branch(target)
-    if fleet and main != "main":
-        raise HarnessConfigError(f"--fleet needs the main branch to be called 'main', not '{main}'")
     gate, test, setup = detect(target)
     check_cmd = check_cmd or gate or "bash scripts/check.sh"
     values = {
@@ -140,9 +130,9 @@ def init(
         "gate_files": "".join(f', "{f}"' for f in gate_files(target, check_cmd)),
         "setup": setup or ": # nothing to install yet",
     }
-    copy_package(target, fleet)
+    copy_package(target)
     written, kept = ["harness/"], []
-    for src, rel in template_files(fleet):
+    for src, rel in template_files():
         if str(rel) == "scripts/check.sh" and check_cmd != "bash scripts/check.sh":
             continue  # the project's own gate is used
         if (target / rel).exists():
@@ -150,8 +140,7 @@ def init(
             continue
         write(src, target / rel, values)
         written.append(str(rel))
-    if fleet:
-        add_fleet_config(target)
+    add_loop_config(target)
 
     agents = target / "AGENTS.md"
     body = agents.read_text() if agents.exists() else f"# {name}\n\n<One paragraph: what this is and who uses it.>\n"
@@ -166,13 +155,13 @@ def init(
     return written, kept
 
 
-def add_fleet_config(target: Path) -> None:
+def add_loop_config(target: Path) -> None:
     pol = target / "config" / "merge_policy.toml"
     if not re.search(r"^\[agents\]", pol.read_text(), re.M):
-        pol.write_text(pol.read_text().rstrip("\n") + "\n\n" + (TEMPLATES / "fleet_policy.toml").read_text())
+        pol.write_text(pol.read_text().rstrip("\n") + "\n\n" + (TEMPLATES / "loop_policy.toml").read_text())
 
 
-def upgrade(target: Path, fleet: bool = False) -> list[str]:
+def upgrade(target: Path) -> list[str]:
     """Refresh the harness-owned files. Returns templates that differ from the project's copy (left alone)."""
     if not (target / ".harness.toml").is_file():
         raise HarnessConfigError(f"{target} has no .harness.toml", hint="harness init")
@@ -187,21 +176,17 @@ def upgrade(target: Path, fleet: bool = False) -> list[str]:
     ]
     if mine:
         raise HarnessConfigError(f"not committed: {', '.join(mine[:5])}", hint="commit, stash or move them first")
-    fleet = fleet or has_fleet(target)
     cfg = load_runtime_config(target)
-    if fleet and cfg.project.main_branch != "main":
-        raise HarnessConfigError("--fleet needs the main branch to be called 'main'")
-    copy_package(target, fleet)
+    copy_package(target)
     values = {"project": cfg.project.name, "check_cmd": cfg.check.cmd, "main": cfg.project.main_branch, "demo_cmd": ""}
     missing = []
-    for src, rel in template_files(fleet):
+    for src, rel in template_files():
         dst = target / rel
         if rel.parts[0] == SHIMS and str(rel) not in OWN_SCRIPTS:
             write(src, dst, values)
         elif not dst.exists() and str(rel) != "scripts/check.sh":
             missing.append(str(rel))
-    if fleet:
-        add_fleet_config(target)
+    add_loop_config(target)
     agents = target / "AGENTS.md"
     text = agents.read_text() if agents.exists() else ""
     if BEGIN in text and END in text:  # the marked section is harness-owned
@@ -244,7 +229,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument(
         "--check-cmd", default="", help="the one command that must pass (default: detected, else scripts/check.sh)"
     )
-    p.add_argument("--fleet", action="store_true", help="also install the Paseo loop and dashboard")
     a = p.parse_args(argv)
     target = a.path.resolve()
     name = a.name or target.name
@@ -265,7 +249,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _git(target, "init", "-q", "-b", "main")
         elif not (target / ".git").exists():
             raise HarnessConfigError(f"{target} is not the root of a git repo", hint=f"git -C {target} init")
-        written, kept = init(target, name, a.prefix, a.fleet, a.check_cmd)
+        written, kept = init(target, name, a.prefix, a.check_cmd)
         if new:
             _git(target, "add", "-A")
             c = _git(target, "commit", "-q", "-m", "chore: add agent harness")
@@ -284,17 +268,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"kept yours (compare with the harness templates if you like): {', '.join(kept)}")
     if not new:
         print("review `git status`, then commit this to the main branch; `start` needs it there")
-    print("next: scripts/harness doctor, then give an agent: scripts/harness prompt initializer")
+    print("next: harness setup (tools and your agent), then give the agent: scripts/harness prompt initializer")
     return 0
 
 
 def upgrade_main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="harness upgrade", description="Refresh a repo's pinned harness to this version")
     p.add_argument("path", type=Path, nargs="?", default=Path("."))
-    p.add_argument("--fleet", action="store_true", help="add the Paseo loop and dashboard")
     a = p.parse_args(argv)
     try:
-        missing = upgrade(a.path.resolve(), a.fleet)
+        missing = upgrade(a.path.resolve())
     except HarnessConfigError as err:
         print(f"ERROR harness-upgrade: {err}", file=sys.stderr)
         return 1

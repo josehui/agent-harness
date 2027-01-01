@@ -78,7 +78,7 @@ for line in "${TASKS[@]}"; do
   if [[ $TIER == T0 ]]; then t0_needs=" and DIRECTOR APPROVED"; t0_both=" (reviewer + Director)"; fi
   case "$verdict:$TIER:$director_ok" in
     "CONTRACT CHANGES:"*)
-      msg="Contract review for $ID is back: CONTRACT CHANGES. Read the '## Review' section of work/contracts/$ID.md on $ref (git fetch first), address every item in the contract, push, and wait for the next verdict. Do not start coding until CONTRACT APPROVED${t0_needs}." ;;
+      msg="Contract review for $ID is back: CONTRACT CHANGES. Read the '## Review' section of work/contracts/$ID.md on $ref (git fetch first), address every item in the contract, push, and end your turn: the next verdict is brought to you. Do not start coding until CONTRACT APPROVED${t0_needs}." ;;
     "CONTRACT APPROVED:T1:"*|"CONTRACT APPROVED:T0:"[1-9]*)
       msg="Contract for $ID is APPROVED${t0_both}. git fetch, read '## Review' in work/contracts/$ID.md on $ref for any notes, then implement per builder.md." ;;
     "CONTRACT APPROVED:T0:0")

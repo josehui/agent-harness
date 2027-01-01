@@ -11,16 +11,20 @@ approve what. The `harness` command drives it; inside a repo, `scripts/harness` 
 
 ## New project
 1. Agree with the user on what it is for and what the first useful version does.
-2. `harness init ~/src/<name>` creates the repo and its first commit. Add `--fleet` only when they want Paseo to run
-   builders and reviewers unattended; it can be added later with `harness upgrade --fleet`.
+2. `harness init ~/src/<name>` creates the repo and its first commit. Then `harness setup` in it installs what
+   is missing and picks the agent CLI; show the user what it would install before you add `--yes`.
 3. In the repo, follow `scripts/harness prompt initializer`. It ends with a first milestone.
 4. Creating a GitHub repo is the user's call: `gh repo create <name> --private --source . --push`.
+5. Offer `harness loop start` once the plan is approved. It starts agents unattended on the user's quota, so it needs
+   their explicit yes; `harness loop status` shows what it does.
 
 ## Existing repo
 `harness init <path>` adds files and overwrites none; it detects the test command. Review `git status` with the user,
-commit to the main branch, then `scripts/harness doctor` and the initializer prompt for the gaps.
+commit to the main branch, then `harness setup`, `scripts/harness doctor` and the initializer prompt for the gaps.
 
 ## Pick up work
+If the loop is on (`harness loop status`), it builds ready tasks by itself: add or plan tasks and leave them to it, unless the
+user wants one built in this session.
 - `scripts/harness status`, then `scripts/harness start [ID]`; add `--resume` for a task someone already claimed.
 - Follow `scripts/harness prompt builder`.
 - The user describes something that is not in the graph: write it as a task first, because the task is what the

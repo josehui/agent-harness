@@ -5,8 +5,9 @@ knows only what is in the repo.
 
 1. `scripts/harness start [ID]` claims it, creates the branch and prints what done means. If you were launched on a
    branch that already exists for the task, use the same command there; `--resume` continues claimed work.
-2. T0 and T1 only: fill in `work/contracts/<ID>.md`, push it, and wait for `CONTRACT APPROVED` under `## Review`
-   (T0 also `DIRECTOR APPROVED`). In a repo without the agent loop, ask for that review yourself.
+2. T0 and T1 only: fill in `work/contracts/<ID>.md`, push it, and end your turn without coding. The loop
+   starts a reviewer and brings the verdict back to a builder: `CONTRACT APPROVED` under `## Review` (T0 also
+   `DIRECTOR APPROVED`) means go. If the loop is off (`scripts/harness loop status`), ask for that review yourself.
 3. Build it. Look for an existing helper, the standard library or an installed dependency before writing new code.
    Commit in small steps and, if there is a remote, push after each: unpushed work is lost if your session ends.
 4. Prove it the way a user would meet it: run the real command, page or API, and try something that should fail.

@@ -47,7 +47,7 @@ Review those commits (the earlier changes were approved); keep the verdict rules
        --new-workspace worktree --worktree-mode checkout-pr --pr-number "$PR"
        --label role=reviewer --label "task=$ID" --env "AGENT_ID=$AGENT" "$PROMPT")
   local on; on=$(pick_host reviewer "$ID") || { log "PR #$PR: no host for a reviewer ($on)"; return 0; }
-  if (( DRY )); then echo "[$WT] paseo run ${CMD[*]:0:12} ..."
+  if (( DRY )); then echo "[$WT] agent run ${CMD[*]:0:12} ..."
   elif paseo_launch "$WT" --on "$on" "${CMD[@]}" >/dev/null; then log "reviewer started: PR #$PR — $WT${on:+ on $on}"
   else return 0; fi  # failure logged by paseo_launch; takes no slot, the next PR still gets its turn
   LAUNCHED=$((LAUNCHED + 1)); LAUNCHED_HOSTS+=" $on"
@@ -68,7 +68,7 @@ case "${1:-}" in
          --new-workspace worktree --worktree-mode checkout-branch --branch "$REF"
          --label role=reviewer --label "task=$ID" --env "AGENT_ID=$AGENT" "$PROMPT")
     on=$(pick_host reviewer "$ID") || { log "contract reviewer for $ID: no host ($on)"; exit 0; }
-    if (( DRY )); then echo "[$WT] paseo run ${CMD[*]:0:12} ..."; else paseo_launch "$WT" --on "$on" "${CMD[@]}" >/dev/null; log "contract reviewer started: $ID on $REF${on:+ ($on)}"; fi
+    if (( DRY )); then echo "[$WT] agent run ${CMD[*]:0:12} ..."; else paseo_launch "$WT" --on "$on" "${CMD[@]}" >/dev/null; log "contract reviewer started: $ID on $REF${on:+ ($on)}"; fi
     ;;
   --pending)
     # Budget = MAX_REVIEWERS - running, re-checked per PR. Agents just launched with --no-wait

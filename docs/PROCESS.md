@@ -20,6 +20,23 @@ approve)  on main   branch    task proof evidence
 | **Review** | A fresh context that never saw the build. Only Important findings block. Three rounds at most. |
 | **Merge** | The lane, computed from the diff. |
 
+## The loop
+`harness loop start` makes this happen by itself. Each pass is plain bash and `gh`, with no model involved, and takes every
+open PR one step further:
+
+| It finds | It does |
+|---|---|
+| a ready task and a free slot | starts a builder in its own worktree |
+| a contract or a PR without a verdict | starts a reviewer in another |
+| `CHANGES`, red CI, a merge conflict | gives it to a builder or fixer; after the round limit, to you |
+| an approved PR in a lane it may merge | merges it and marks the task done (once `automerge_enabled` is on) |
+| a `director` PR, a `needs-human` task | leaves it for you: `harness status` or the dashboard |
+| red main | stops merging and starts one fixer |
+| a builder that died | saves its commits and starts another |
+
+Without the loop the same steps exist, and someone has to take each: you, or an agent you ask. That is how to work where
+the loop cannot run, and for a task you want to build together with an agent.
+
 ## Risk
 **Tier** is a property of the task: what does a mistake cost?
 
@@ -39,7 +56,7 @@ irreversible paths there on day one; nothing can guess them for you. A branch th
   that; in the `auto` lane nothing does.
 - GitHub runs the workflow file as the PR has it, so a PR can rewrite `pr-guards` itself. Only a rule outside the PR helps:
   a ruleset that restricts `.github/`, or a required code-owner review.
-- The `agent` lane's reviewer is enforced by the fleet loop and by `land`, not by CI.
+- The `agent` lane's reviewer is enforced by the loop and by `land`, not by CI.
 - Contract approval is text in a file. Nothing checks who wrote it, or that the contract stayed the same afterwards.
 - Anyone holding your GitHub token can add labels.
 
