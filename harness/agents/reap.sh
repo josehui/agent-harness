@@ -64,10 +64,19 @@ in_landed() {  # in_landed <dir> <sha>: sha is contained in a merged PR's final 
 # worktree's own work/graph.json. That file alone is not work (main has the real state): drop it before
 # deciding; anything else still keeps the workspace. Prints the porcelain lines that do count.
 real_changes() { grep -vE '^(M |MM| M) work/graph\.json$' <<<"$1" || true; }
+# A new worktree is clean, pushed and has no agent yet: exactly what a finished one looks like. Launching can take
+# minutes, and deleting it then makes the agent fail with "spawn <cli> ENOENT". Leave young ones alone.
+MIN_AGE_S="${HARNESS_REAP_MIN_AGE_S:-900}"
+too_young() {  # too_young <host> <dir>: worktree made < MIN_AGE_S ago (first HEAD reflog entry; unreadable → false)
+  local born
+  born=$(host_git "$1" "$2" reflog show --date=unix --format=%gd HEAD 2>/dev/null | sed -nE '$s/.*\{([0-9]+)\}$/\1/p') || return 1
+  [[ -n "$born" ]] && (( $(date +%s) - born < MIN_AGE_S ))
+}
 w=0
 while IFS=$'\t' read -r wid whost cwd name; do
   rst=""
   grep -qxF -- "$whost"$'\t'"$cwd" <<<"$used" && continue
+  if too_young "$whost" "$cwd"; then log "reap: keep workspace $name (just created)"; continue; fi
   if host_is_remote "$whost"; then
     # ponytail: remote workspaces are archived only when ssh proves them clean AND pushed; the
     # squash-merge backup-and-archive below stays local-only. Upgrade: run it over ssh too.

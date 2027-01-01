@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -447,10 +449,36 @@ def test_reap_archives_unused_clean_workspaces_only(repo: tuple[Path, dict[str, 
         [{"workspaceId": i, "project": "demo", "isolation": "worktree", "cwd": str(c), "name": i} for i, c in ws]
         + [{"workspaceId": "w4", "project": "demo", "isolation": "local", "cwd": str(work), "name": "Main"}]
     )
+    env["HARNESS_REAP_MIN_AGE_S"] = "0"  # the worktrees are seconds old
     r = subprocess.run(["bash", "harness/agents/reap.sh"], cwd=work, env=env, capture_output=True, text=True)
     log = Path(env["FAKE_LOG"]).read_text().splitlines()
     assert {ln.split()[1] for ln in log if ln.startswith("wsarchived")} == {"w2", "w5"}, r.stdout + r.stderr
     assert "uncommitted changes" in r.stdout and "unpushed commits" in r.stdout
+
+
+def test_reap_keeps_a_worktree_whose_agent_has_not_started(repo: tuple[Path, dict[str, str]], tmp_path: Path) -> None:
+    """Clean, pushed, no agent: a finished worktree, or one made a moment ago for a launch still under way."""
+    work, env = repo
+    gh = Path(env["PATH"].split(":")[0]) / "gh"
+    gh.write_text("#!/usr/bin/env bash\n")  # no open or merged PR
+    gh.chmod(0o755)
+    new, old = tmp_path / "new", tmp_path / "old"
+    for d in (new, old):
+        git(work, "worktree", "add", "-q", "-b", f"b-{d.name}", str(d), "origin/main")
+    reflog = Path(git(old, "rev-parse", "--absolute-git-dir").strip()) / "logs/HEAD"
+    reflog.write_text(re.sub(r"> \d+ ", f"> {int(time.time()) - 1000} ", reflog.read_text()))
+    git(old, "checkout", "-q", "-B", "b-old-2")  # later activity does not make it new again
+    env["FAKE_ALL"] = "[]"
+    env["FAKE_WS"] = json.dumps(
+        [
+            {"workspaceId": d.name, "project": "demo", "isolation": "worktree", "cwd": str(d), "name": d.name}
+            for d in (new, old)
+        ]
+    )
+    r = subprocess.run(["bash", "harness/agents/reap.sh"], cwd=work, env=env, capture_output=True, text=True)
+    log = Path(env["FAKE_LOG"]).read_text().splitlines()
+    assert [ln.split()[1] for ln in log if ln.startswith("wsarchived")] == ["old"], r.stdout + r.stderr
+    assert "keep workspace new (just created)" in r.stdout
 
 
 @pytest.mark.invariant
@@ -527,6 +555,7 @@ def test_reap_archives_reviewer_copy_of_squash_merged_pr(repo: tuple[Path, dict[
             for n, d in (("same", same), ("other", other), ("det", detached))
         ]
     )
+    env["HARNESS_REAP_MIN_AGE_S"] = "0"  # the worktrees are seconds old
     r = subprocess.run(["bash", "harness/agents/reap.sh"], cwd=work, env=env, capture_output=True, text=True)
     log = Path(env["FAKE_LOG"]).read_text().splitlines()
     assert {ln.split()[1] for ln in log if ln.startswith("wsarchived")} == {"same", "other"}, r.stdout + r.stderr
