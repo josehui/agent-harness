@@ -98,7 +98,16 @@ command has to finish by itself and must not ask for permission.
 `<id>.log`. It takes no messages: when a review comes back, a new agent continues on the branch.
 **Paseo.** `harness setup --runner paseo`. Sessions stay open for messages, questions for you arrive in one "Director inbox"
 chat, and `[[agents.host]]` in the merge policy spreads agents over machines. In a public repo, put those tables in a file
-outside git instead, as `[[host]]`, and name it: `hosts_file = "~/.<name>/hosts.toml"` under `[agents]`. Each machine needs a
-checkout of the repo that follows `main`, and its own cron line for `REAP_LOCAL_ONLY=1 bash harness/agents/reap.sh`.
+outside git instead, as `[[host]]`, and name it: `hosts_file = "~/.<name>/hosts.toml"` under `[agents]`.
+
+**Another machine for agents (Linux or a Mac).** It needs Tailscale and a checkout of the repo that follows `main`; a Mac also
+needs [Homebrew](https://brew.sh). In that checkout: `bash harness/agents/host_setup.sh --name <host>` (options: top of the
+file). It installs the tools and the repo's agents, sets up Paseo and the cleanup of finished worktrees, and prints the host
+table to add. Run the repo's gate there before you add it. The loop itself still needs Linux. On a Mac:
+- Agents get Homebrew's bash, GNU tools and Python first in `PATH`, from `~/.config/harness-host.env`; your own terminals keep
+  the macOS ones. Load that file to work as an agent does, e.g. before you run the gate.
+- launchd runs the daemon (`harness.paseo`, shared by all projects) and the cleanup (`harness.reap.<name>`) while you are
+  logged in. Restart: `launchctl kickstart -k gui/$UID/harness.paseo`; it ends the agents running there.
+- It does not sleep on mains power while the daemon runs; a closed lid still puts it to sleep.
 
 The dashboard (`harness dash`) is described in [DASHBOARD.md](DASHBOARD.md).

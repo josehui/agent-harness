@@ -158,6 +158,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument(
         "--runner", choices=["local", "paseo"], help="local needs nothing extra; paseo adds its app and other machines"
     )
+    p.add_argument("--tools-only", action="store_true", help="install, change no settings (an extra agent host)")
     p.add_argument("--yes", action="store_true", help="do not ask")
     a = p.parse_args(argv)
     try:
@@ -174,7 +175,7 @@ def run(a: argparse.Namespace) -> int:
     # in front: what was just installed there wins over an older one from the distribution
     os.environ["PATH"] = "".join(f"{Path(d).expanduser()}:" for d in BIN_DIRS) + os.environ["PATH"]
     use_paseo = (a.runner or runner.kind(cfg)) == "paseo"
-    agent = choose_agent(a.agent)
+    agent = "" if a.tools_only else choose_agent(a.agent)
     cmds = plan(agent, use_paseo)
     if cmds:
         print("To install:")
@@ -196,6 +197,8 @@ def run(a: argparse.Namespace) -> int:
             )
     else:
         print("ok      every tool is installed")
+    if a.tools_only:
+        return 0
 
     changed = []
     policy, toml = graph.ROOT / cfg.policy.file, graph.ROOT / ".harness.toml"
