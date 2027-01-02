@@ -13,11 +13,11 @@
 #   lane=agent -> merge only if the latest reviewer comment starts with APPROVE (and was
 #                 posted after the last commit), or the Director added the fast-lane label
 #   lane=director -> merge only with APPROVE and the Director's label director-approved, added after this version was
-#                 pushed; never T0, money-path, irreversible, do-not-merge or needs-human: the Director merges by hand
+#                 pushed; never T0, irreversible, do-not-merge or needs-human: the Director merges by hand
 #   only pr-guards red, because director-approved is missing -> reviewed and relayed as if green, never merged
 #   draft -> never merged, rebased or reviewed; a reviewer's CHANGES on it still goes to fix_feedback.sh
 #   Director relax switch (~/.<project>/state/director-relax.json, dashboard): scoped director rules count as
-#   lane=agent until it expires (never money-path / harness-guards / T0). Such a PR needs APPROVE (fast-lane
+#   lane=agent until it expires (never irreversible / harness-guards / T0). Such a PR needs APPROVE (fast-lane
 #   does not count) and is merged with label merged-relaxed + a PR comment, for the Director to review later.
 source "$(dirname "$0")/_common.sh"
 cd "$REPO_ROOT"

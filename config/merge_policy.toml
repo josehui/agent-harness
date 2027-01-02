@@ -2,7 +2,7 @@
 # The lane comes from the actual diff, never from what the author says. The strictest matching rule wins.
 #   auto      green CI is enough
 #   agent     + APPROVE from a fresh-context reviewer
-#   director  + you: add the label director-approved, or merge it. T0, `money-path` and `irreversible` you merge yourself.
+#   director  + you: add the label director-approved, or merge it. T0 tasks and the rule `irreversible` you merge yourself.
 version = 1
 
 [[rule]]

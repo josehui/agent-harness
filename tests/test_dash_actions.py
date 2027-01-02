@@ -455,7 +455,7 @@ def test_set_director_relax_writes_clears_and_refuses(tmp_path, monkeypatch):
         {"hours": 73, "scope": ["engine"]},  # over 72 h
         {"hours": 1.5, "scope": ["engine"]},
         {"hours": 2, "scope": []},
-        {"hours": 2, "scope": ["money-path"]},
+        {"hours": 2, "scope": ["irreversible"]},
         {"hours": 2, "scope": ["harness-guards"]},
         {"hours": 2, "scope": ["tier:T0"]},
     ):

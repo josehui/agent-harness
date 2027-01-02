@@ -159,7 +159,7 @@ def test_task_tier_matches_non_milestone_ids(tmp_path: Path, monkeypatch: pytest
     assert mp.task_tier("t-web2-07-login") == ("WEB2-07", "T1")
 
 
-def test_limits_example_template_does_not_trigger_money_path() -> None:
+def test_limits_example_template_does_not_trigger_irreversible() -> None:
     assert lane([("config/limits.example.toml", 20, 0)]) == "agent"
 
 
@@ -220,7 +220,7 @@ def test_relaxation_cannot_unlock_other_guards() -> None:
     ("path", "labels", "branch", "why"),
     [
         ("config/merge_policy.toml", [], "", []),
-        ("src/demo/billing/limits.py", [], "", ["money-path"]),
+        ("src/demo/billing/limits.py", [], "", ["irreversible"]),
         ("docs/x.md", ["tier:T0"], "", ["tier:T0"]),
         ("docs/x.md", ["needs-human"], "", ["needs-human"]),
         ("docs/x.md", [], "t/M4-07-refunds", ["T0"]),
@@ -252,7 +252,7 @@ def _relax(tmp_path: Path, hours: float, scope: list[str]) -> dict:
     return {**pol, "rule": _POLICY_STANDING["rule"]}  # standing rules: no git-side relaxed_until
 
 
-ALL = ["engine", "data-rules", "plan", "money-path", "harness-guards"]
+ALL = ["engine", "data-rules", "plan", "irreversible", "harness-guards"]
 
 
 def _rlane(pol: dict, path: str, labels: tuple[str, ...] = (), branch: str = "") -> tuple[str, list[str]]:
@@ -285,7 +285,7 @@ def test_relax_active_scoped_rules_become_agent(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "path,labels,branch",
     [
-        ("src/demo/billing/limits.py", (), ""),  # money-path
+        ("src/demo/billing/limits.py", (), ""),  # irreversible
         ("config/merge_policy.toml", (), ""),  # harness-guards
         ("harness/agents/automerge.sh", (), ""),
         ("src/demo/engine/totals.py", ("tier:T0",), ""),
