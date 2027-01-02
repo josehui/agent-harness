@@ -13,7 +13,7 @@ ignore_for_size = ["uv.lock", "work/reviews/**", "work/contracts/**", "work/PROG
 auto_max_lines = 150
 
 [[rule]]
-name = "money-path"
+name = "irreversible"
 lane = "director"
 paths = ["src/demo/billing/**", "src/demo/payouts/**", "src/demo/ledger/**", "config/limits.toml", "config/limits.local.toml", "config/quotas*"]
 why = "T0: payments"

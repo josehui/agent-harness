@@ -57,7 +57,7 @@ Header → "Director tiers": tick which task tiers need your merge, then **set**
 Section "Relax Director lane": tick rules, set hours (1–72), **relax**. Until it expires, a PR whose director lane
 comes only from ticked rules (default: every relaxable one, incl. `plan` PRs) is lane `agent`: reviewer APPROVE +
 green CI, then the loop merges it with label `merged-relaxed` + a comment, and it is listed in the folded row
-"n PRs merged while relaxed" until you remove the label or press **clear all**. `money-path` and `harness-guards` are greyed:
+"n PRs merged while relaxed" until you remove the label or press **clear all**. `irreversible` and `harness-guards` are greyed:
 never relaxable; T0 tasks, `tier:T0`/`needs-human`/`do-not-merge` and test deletions stay director. A header banner
 shows the expiry; **restore now** deletes `~/.<project>/state/director-relax.json`. The loop logs set/expire/each merge.
 CI's `pr-guards` has no switch (floor only). Its protected-path check covers only the never-relaxable rules, so it

@@ -541,7 +541,7 @@ def test_relax_switch_shown_and_relaxed_merges_listed_apart(tmp_path: Path, monk
     s = collect(tmp_path)
     assert s["policy"]["director_relax"] is None
     scopes = {x["name"]: x["locked"] for x in s["policy"]["relax_scopes"]}
-    assert scopes["money-path"] and scopes["harness-guards"] and not scopes["engine"] and not scopes["plan"]
+    assert scopes["irreversible"] and scopes["harness-guards"] and not scopes["engine"] and not scopes["plan"]
     until = (datetime.now(UTC) + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     sw.write_text(json.dumps({"until": until, "scope": ["engine"], "set_at": "x", "set_by": "dashboard"}))
     monkeypatch.setattr(sys.modules[__name__], "RELAXED_MERGED", [{"number": 5, "title": "t", "url": "u"}])
@@ -556,7 +556,7 @@ def test_relax_panel_renders_with_node() -> None:
     fn = page.split("// relaxHtml:begin")[1].split("// relaxHtml:end")[0].split("\n", 1)[1]
     esc = page.split("const esc = ")[1].split(";\n")[0]
     scopes = [
-        {"name": "money-path", "why": "T0", "locked": True},
+        {"name": "irreversible", "why": "T0", "locked": True},
         {"name": "engine", "why": "T1", "locked": False},
     ]
     for rx in (
@@ -566,7 +566,7 @@ def test_relax_panel_renders_with_node() -> None:
         st = {"policy": {"director_relax": rx, "relax_scopes": scopes, "max_relax_hours": 72}}
         js = f"const esc = {esc};\n{fn}\nprocess.stdout.write(relaxHtml({json.dumps(st)}));"
         out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout
-        assert '<input type="checkbox" disabled> money-path' in out and 'value="engine" checked' in out
+        assert '<input type="checkbox" disabled> irreversible' in out and 'value="engine" checked' in out
         assert ("restore now" in out and "RELAXED until 2026-01-16T10:00:00Z" in out) == bool(rx)
 
 

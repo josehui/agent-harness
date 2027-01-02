@@ -217,7 +217,7 @@ function relaxHtml(S) {
   const p = S.policy || {}, rx = p.director_relax, max = p.max_relax_hours || 72;
   const on = (s) => rx ? rx.scope.includes(s.name) : true;  // default: every relaxable rule ("all")
   const boxes = (p.relax_scopes || []).map((s) => s.locked
-    ? `<label title="never relaxable: ${esc(s.why)}"><input type="checkbox" disabled> ${esc(s.name)} <span class="mut">(never: an agent must not relax its own guardrails or the money path)</span></label>`
+    ? `<label title="never relaxable: ${esc(s.why)}"><input type="checkbox" disabled> ${esc(s.name)} <span class="mut">(never: an agent must not relax its own guardrails or what cannot be undone)</span></label>`
     : `<label title="${esc(s.why)}"><input type="checkbox" class="rxs" value="${esc(s.name)}" ${on(s) ? "checked" : ""}> ${esc(s.name)}</label>`).join("<br>");
   return `${rx ? `<p><b>RELAXED until ${esc(rx.until)}</b> for ${esc(rx.scope.join(", "))} <span class="mut">(set ${esc(rx.set_at)} by ${esc(rx.set_by)})</span>
       <button id="rxoff" data-rx="0">restore now</button></p>` : `<p>off: Director lane as in git.</p>`}

@@ -52,12 +52,12 @@ GRAPH = ROOT / _cfg.project.graph_file
 TASK_ID_REGEX = _cfg.project.task_id_regex
 LANES = ["auto", "agent", "director"]  # strictness order
 # Runtime "relax Director lane" switch (dashboard): these rules never relax, whatever the file says, so an
-# agent (same Unix user, same gh login as the Director) can never relax its own guardrails or the money path.
-NEVER_RELAX = ("money-path", "irreversible", "harness-guards")
+# agent (same Unix user, same gh login as the Director) can never relax its own guardrails or what cannot be undone.
+NEVER_RELAX = ("irreversible", "harness-guards")
 RELAXABLE_LABELS = ("plan",)  # tier:T0 / needs-human / do-not-merge never relax
 MAX_RELAX_HOURS = 72
 APPROVED_LABEL = "director-approved"
-MANUAL_RULES = ("money-path", "irreversible")  # like T0: the label approves, a person still merges
+MANUAL_RULES = ("irreversible",)  # like T0: the label approves, a person still merges
 STOP_LABELS = ("do-not-merge", "needs-human")  # no approval overrides these
 TEST_PATHS = ["tests/**", "test/**", "**/tests/**", "**/__tests__/**", "*.test.*", "*.spec.*", "*_test.*"]
 
