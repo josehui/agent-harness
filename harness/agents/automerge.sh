@@ -81,17 +81,14 @@ only_merged_main() {  # only_merged_main <reviewed sha> <head>: nothing since bu
   local own; own=$(git rev-list --no-merges "$1..$2" ^origin/main) && [[ -z "$own" ]]
 }
 director_approved() {  # director_approved <PR> <head> <info>: the Director's label was added on this version of the PR
-  # Against the first check of the head, not the commit date: a commit can be made before the label and pushed after it.
+  # Against the first pr-guards run of the head: not the commit date (a commit can be made before the label and pushed
+  # after it), nor any check (one that runs on every branch push can be older than this PR's push).
   jq -e '[.labels[].name] | index("director-approved") != null' <<<"$3" >/dev/null || return 1
-  local at first sha seen f="$APPROVED_DIR/director-$1"
+  local at first
   at=$(gh api "repos/{owner}/{repo}/issues/$1/events" --paginate 2>/dev/null | jq -rs --arg me "$me" '[.[][]
        | select(.event == "labeled" and .label.name == "director-approved" and .actor.login == $me) | .created_at] | max // ""') || return 1
-  first=$(jq -r '[.statusCheckRollup[].startedAt // empty | select(startswith("0001") | not)] | min // ""' <<<"$3")
-  [[ -n "$at" ]] || return 1
-  if [[ -z "$first" || ! "$at" > "$first" ]]; then  # or on an older one, and only main was merged in since
-    [[ -f "$f" ]] && IFS=$'\t' read -r sha seen <"$f" && [[ "$seen" == "$at" ]] && same_own_patch "$sha" "$2" || return 1
-  fi
-  mkdir -p "$APPROVED_DIR"; printf '%s\t%s\n' "$2" "$at" >"$f"
+  first=$(jq -r '[.statusCheckRollup[] | select(.name == "pr-guards") | .startedAt // empty | select(startswith("0001") | not)] | min // ""' <<<"$3")
+  [[ -n "$at" && -n "$first" && "$at" > "$first" ]]
 }
 add_followup() {  # add_followup <PR> <task id> <line>: a todo T3 task on main naming the PR (APPROVE-WITH-FOLLOWUP)
   PYTHONPATH="$REPO_ROOT" python3 - "$1" "$2" "$3" "$CHECK_CMD" <<'PY'

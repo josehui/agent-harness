@@ -367,8 +367,10 @@ def classify(
     if branch and tier is None and (floor := g.get("no_task_lane")):
         res.bump(floor, f"branch '{branch}' belongs to no known task")
 
-    res.by_hand = sorted(res.rules_hit & set(MANUAL_RULES)) + [x for x in labels if x in ("tier:T0", *STOP_LABELS)]
-    res.by_hand += ["T0"] * (tier == "T0")
+    # every rule that matches, not rules_hit: that holds only the one that decided each file's lane
+    manual = [r for r in policy.get("rule", []) if r["name"] in MANUAL_RULES]
+    res.by_hand = sorted({r["name"] for r in manual if any(match(f.path, r["paths"]) for f in files)})
+    res.by_hand += [x for x in labels if x in ("tier:T0", *STOP_LABELS)] + ["T0"] * (tier == "T0")
     if res.lane == "director":
         res.relaxed = []  # another reason still needs the Director: nothing was relaxed
     elif res.relaxed:

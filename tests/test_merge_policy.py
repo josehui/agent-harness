@@ -233,6 +233,14 @@ def test_what_the_label_never_merges(tmp_path: Path, path: str, labels: list[str
     assert res.lane == "director" and res.by_hand == why
 
 
+def test_a_person_merges_it_whichever_rule_decided_the_lane() -> None:
+    """`harness-guards` comes first and covers the deploy workflow too: the tie must not hide `irreversible`."""
+    rule = {"name": "irreversible", "lane": "director", "paths": [".github/workflows/deploy.yml"]}
+    pol = {**POLICY, "rule": [*POLICY["rule"], rule]}
+    res = mp.classify([mp.FileStat(".github/workflows/deploy.yml", 1, 0)], [], "", pol)
+    assert res.rules_hit == {"harness-guards"} and res.by_hand == ["irreversible"]
+
+
 # --- runtime "relax Director lane" switch (~/.demo/state/director-relax.json, dashboard) ---------------
 def _relax(tmp_path: Path, hours: float, scope: list[str]) -> dict:
     from datetime import UTC, datetime, timedelta

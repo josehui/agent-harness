@@ -1033,8 +1033,9 @@ def test_red_pr_guards_outside_the_director_lane_is_not_a_missing_label(repo: tu
 
 
 def labelled_pr(work: Path, env: dict[str, str], by: str = "owner", at: str = "2026-01-14T12:30:00Z", **view) -> None:
-    """Checks of the head started at 12:00."""
-    started = [{"name": "ci", "startedAt": "2026-01-14T12:00:00Z"}, {"name": "pr-guards", "startedAt": at}]
+    """Pushed at 12:00, labelled at `at`. `scan` checked the same commit earlier, on a branch push before this PR had it."""
+    runs = [("scan", "11:00"), ("ci", "12:00"), ("pr-guards", "12:00"), ("pr-guards", "12:31")]
+    started = [{"name": n, "startedAt": f"2026-01-14T{t}:00Z"} for n, t in runs]
     label = {"name": "director-approved"}
     view = {"comments": [APPROVED], "labels": [label], "statusCheckRollup": started, **view}
     director_pr(work, env, view.pop("comments"), **view)
@@ -1077,32 +1078,6 @@ def test_director_pr_still_waits(repo: tuple[Path, dict[str, str]], case: str) -
     assert "pr merge" not in gh_read(env, "actions"), out
     asked = label_edits(env) == ["pr edit 9 --add-label needs-director"]
     assert asked == (case != "no APPROVE"), out  # it stays in "Needs you"
-
-
-@pytest.mark.parametrize("push", ["main only", "own change"])
-def test_director_label_survives_only_a_merge_of_main(repo: tuple[Path, dict[str, str]], push: str) -> None:
-    work, env = repo
-    labelled_pr(work, env)
-    policy = work / "config" / "merge_policy.toml"
-    text = policy.read_text()
-    policy.write_text(text.replace("freeze = false", "freeze = true"))
-    run(work, env, "automerge.sh")  # the label is seen on this head; nothing merges yet
-    policy.write_text(text)
-    git(work, "checkout", "-q", "-f", "t/X-02-x")
-    if push == "own change":
-        head = commit(work, "feature.txt", "f\nmore\n", "one more thing")
-        git(work, "push", "-q", "origin", "t/X-02-x")
-        git(work, "checkout", "-q", "main")
-    else:
-        git(work, "checkout", "-q", "main")
-        head = rebase_pr(work, "a.txt", "1\nMAIN\n3\n")
-    stub_policy(work, "director")
-    view = json.loads(gh_read(env, "pr_view.json"))
-    checks = [{"name": "ci", "startedAt": "2026-01-14T14:00:00Z"}]  # the new head, after the label
-    reviewed = {"body": "APPROVE ok", "createdAt": "2026-01-14T15:00:00Z"}
-    gh(env, "pr_view.json", view | {"headRefOid": head, "statusCheckRollup": checks, "comments": [reviewed]})
-    _, out, _ = run(work, env, "automerge.sh")
-    assert ("pr merge 9" in gh_read(env, "actions")) == (push == "main only"), out
 
 
 # --- red main: only the PR that repairs it merges ---------------------------------------------------
