@@ -76,7 +76,15 @@ for f in ~/.config/opencode/opencode.json ~/.config/opencode/opencode.jsonc ~/.o
   else echo "WARN $f expects a model endpoint on this machine: run one, or pass --model-url"; fi
 done
 
-CFG=~/.paseo/config.json; NEWPW=""
+bcrypt() {  # bcrypt <password>: its hash, the only form Paseo accepts. Linux: libcrypt, through perl. macOS: its own htpasswd
+  local h re='^\$2[aby]\$12\$[./A-Za-z0-9]{53}$' salt
+  salt=$(head -c 16 /dev/urandom | base64 | tr + . | cut -c1-21)e
+  h=$(printf %s "$1" | perl -e 'print crypt(<STDIN>, $ARGV[0])' "\$2b\$12\$$salt" 2>/dev/null || true)
+  [[ "$h" =~ $re ]] || h=$(printf %s "$1" | htpasswd -niBC 12 x 2>/dev/null | sed -n 's/^x://p' || true)
+  [[ "$h" =~ $re ]] && echo "$h"
+}
+CFG=~/.paseo/config.json
+PWFILE=~/.paseo/harness-new-password  # the config has only the hash: this stays until the password was printed
 if [[ ! -f "$CFG" ]]; then
   if [[ -z "$LISTEN" ]]; then
     ts=$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)  # the Mac app's own CLI
@@ -84,30 +92,40 @@ if [[ ! -f "$CFG" ]]; then
     [[ -n "$ip" ]] || { echo "ERROR host-setup: no Tailscale address; sign in to Tailscale, or pass --listen" >&2; exit 1; }
     LISTEN="$ip:6767"
   fi
-  NEWPW=$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')
+  pw=$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')
+  hash=$(bcrypt "$pw") || { echo "ERROR host-setup: cannot make a bcrypt hash with perl or htpasswd; install htpasswd" >&2; exit 1; }
   mkdir -p ~/.paseo
-  (umask 077; jq -n --arg l "$LISTEN" --arg p "$NEWPW" '{"$schema":"https://paseo.sh/schemas/paseo.config.v1.json",version:1,
+  (umask 077; printf '%s\n' "$pw" >"$PWFILE"
+    jq -n --arg l "$LISTEN" --arg p "$hash" '{"$schema":"https://paseo.sh/schemas/paseo.config.v1.json",version:1,
     daemon:{listen:$l,agentProfiles:[],auth:{password:$p}},pluginsEnabled:false,
-    agents:{providers:{omp:{enabled:true}}},features:{webUi:{enabled:true}}}' >"$CFG")
+    agents:{providers:{omp:{enabled:true}}},features:{webUi:{enabled:true}}}' >"$CFG.new")
+  mv "$CFG.new" "$CFG"
 fi
+NEWPW=$(cat "$PWFILE" 2>/dev/null || true)
 # A config that was here (the Paseo app's, another project's) is kept, but the loop has to reach it, with a password.
 listen=$(jq -r '.daemon.listen // ""' "$CFG")
 case "$listen" in
   ""|0.0.0.0*|127.*|localhost*|\[::1\]*|/*) echo "WARN $CFG: daemon.listen is '$listen'; the loop's machine needs <address>:<port> there";;
 esac
+[[ -z "$LISTEN" || "$LISTEN" == "$listen" ]] || echo "WARN $CFG exists, so --listen $LISTEN is not used: change daemon.listen there"
 jq -e '.daemon.auth.password // "" | length > 0' "$CFG" >/dev/null || echo "WARN $CFG: no password; run paseo daemon set-password"
 
 launch() {  # launch <label> <log> <launchd keys, JSON> <command>: a launchd job in the agents' environment
   local plist="$HOME/Library/LaunchAgents/$1.plist"
   mkdir -p "${plist%/*}" "${2%/*}"
-  python3 - "$@" >"$plist" <<'PY'
+  python3 - "$@" >"$plist.new" <<'PY'
 import json, plistlib, sys
 label, log, keys, cmd = sys.argv[1:]
 job = {"Label": label, "ProgramArguments": ["/bin/bash", "-c", '. "$HOME/.config/harness-host.env"; ' + cmd],
        "RunAtLoad": True, "StandardOutPath": log, "StandardErrorPath": log}
 sys.stdout.buffer.write(plistlib.dumps(job | json.loads(keys)))
 PY
-  # A loaded job is left alone: reloading the daemon would end the agents it runs.
+  # A loaded daemon is left alone: reloading it would end the agents it runs. The cleanup follows a moved checkout.
+  if [[ "$1" == harness.reap.* ]] && ! cmp -s "$plist.new" "$plist"; then
+    launchctl bootout "gui/$UID/$1" >/dev/null 2>&1 || true
+    for ((i = 0; i < 30; i++)); do launchctl print "gui/$UID/$1" >/dev/null 2>&1 || break; sleep 1; done  # a running one takes a while
+  fi
+  mv "$plist.new" "$plist"
   launchctl print "gui/$UID/$1" >/dev/null 2>&1 || launchctl bootstrap "gui/$UID" "$plist" \
     || echo "WARN launchd did not load $plist: log in on this Mac's own screen, then run this again"
 }
@@ -124,15 +142,22 @@ if (( MAC )); then  # not cron: it cannot read the login keychain, where gh keep
   launch "harness.reap.$PROJECT" "$log" '{"StartInterval": 600}' \
     "cd $(printf %q "$ROOT") && REAP_LOCAL_ONLY=1 exec bash harness/agents/reap.sh"
 else
-  line="*/10 * * * * cd $(printf %q "$ROOT") && REAP_LOCAL_ONLY=1 PATH=\$HOME/.local/bin:\$PATH bash harness/agents/reap.sh >>$(printf %q "$log") 2>&1 # $PROJECT-reap"
+  # cron starts with an almost empty PATH: keep the directories the tools are in now (as merge_loop.sh --install does)
+  path="$HOME/.local/bin"
+  for t in paseo node gh jq python3 git; do
+    p=$(type -P "$t" || true); p="${p%/*}"
+    [[ -z "$p" || ":$path:/usr/bin:/bin:" == *":$p:"* ]] || path+=":$p"
+  done
+  path+=":/usr/local/bin:/usr/bin:/bin"
+  line="*/10 * * * * cd $(printf %q "$ROOT") && REAP_LOCAL_ONLY=1 PATH=$(printf %q "$path") bash harness/agents/reap.sh >>$(printf %q "$log") 2>&1 # $PROJECT-reap"
   others=$(crontab -l 2>/dev/null | grep -v "# $PROJECT-reap\$" || true)
   printf '%s\n' ${others:+"$others"} "$line" | crontab -
 fi
 
 policy=$(scripts/harness config --get policy.file); table="[[agents.host]]"; into="$policy"
-if hosts_file=$(grep -oE '^hosts_file *= *"[^"]+"' "$policy" | cut -d'"' -f2) && [[ -n "$hosts_file" ]]; then
-  table="[[host]]"; into="$hosts_file"
-fi
+hosts_file=$(python3 -c 'import sys, tomllib
+print(tomllib.load(open(sys.argv[1], "rb")).get("agents", {}).get("hosts_file", ""))' "$policy")
+[[ -z "$hosts_file" ]] || { table="[[host]]"; into="$hosts_file"; }
 echo; echo "host ok: $NAME. Left to do:"
 gh auth status >/dev/null 2>&1 || echo "- here: gh auth login"
 (( MAC )) || echo "- here: paseo daemon start"
@@ -149,3 +174,4 @@ cat <<EOF
     project_root = "$ROOT"
     secret = "file:~/.$PROJECT/secrets/paseo-$NAME"
 EOF
+rm -f "$PWFILE"

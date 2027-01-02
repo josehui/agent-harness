@@ -50,6 +50,10 @@ NODE = (
     'tar xzf "$f" -C ~/.local/node --strip-components=1 && '
     "ln -sf ~/.local/node/bin/node ~/.local/node/bin/npm ~/.local/node/bin/npx ~/.local/bin/"
 )
+NODE_MAC = (  # linked there too: an older node may come before Homebrew's in PATH, or keep brew from linking its own
+    "{ brew install node || brew list --formula node >/dev/null; } && mkdir -p ~/.local/bin && "
+    'b="$(brew --prefix node)/bin" && ln -sf "$b/node" "$b/npm" "$b/npx" ~/.local/bin/'
+)
 BIN_DIRS = (
     "~/.local/bin",
     "~/.opencode/bin",
@@ -105,7 +109,7 @@ def plan(agent: str, use_paseo: bool) -> list[str]:
         todo.append(PASEO)
     missing = [t for t in (*TOOLS, "crontab") if not shutil.which(t)]
     if any(c.startswith("npm ") for c in todo) and not node_ok():
-        todo.insert(0, NODE)
+        todo.insert(0, NODE_MAC if sys.platform == "darwin" else NODE)
     if any("curl " in c for c in todo) and not shutil.which("curl"):
         missing.append("curl")
     if missing:

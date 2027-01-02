@@ -3,10 +3,13 @@ HOST_SETUP_BASH=<a bash 3.2> runs the script with it."""
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +22,7 @@ FAKES = {
     "brew": 'case "$1" in --prefix) echo "$HOME/brew";; list) grep -qx "$3" "$HOME/formulae" 2>/dev/null;;\n'
     '  install) shift 2; printf "%s\\n" "$@" >>"$HOME/formulae";; esac',
     "launchctl": 'case "$1" in print) [ -e "$HOME/loaded-${2##*/}" ];;\n'
+    '  bootout) rm -f "$HOME/loaded-${2##*/}";;\n'
     '  bootstrap) f=${3##*/}; echo "${f%.plist}" >>"$HOME/started"; touch "$HOME/loaded-${f%.plist}";; esac',
     "tailscale": "echo 100.64.0.9",
     "crontab": '[ "$1" = - ] && cat >"$HOME/cron" || cat "$HOME/cron"',
@@ -62,6 +66,17 @@ class Machine:
     def started(self) -> list[str]:
         return (self.home / "started").read_text().split()
 
+    def password_works(self, out: str) -> bool:
+        """The stored value is a bcrypt hash (Paseo refuses anything else), and of the printed password."""
+        pw = re.search(r"<<<'(.+)'", out)
+        stored = json.loads((self.home / ".paseo/config.json").read_text())["daemon"]["auth"]["password"]
+        assert pw and re.fullmatch(r"\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}", stored)
+        if sys.platform == "darwin":  # its crypt() knows no bcrypt
+            (self.tmp / "htpasswd").write_text(f"x:{stored}\n")
+            return not subprocess.run(["htpasswd", "-vb", self.tmp / "htpasswd", "x", pw[1]]).returncode
+        perl = ["perl", "-e", "print crypt($ARGV[0], $ARGV[1])", "--", pw[1], stored]
+        return subprocess.run(perl, capture_output=True, text=True).stdout == stored
+
 
 @pytest.fixture
 def m(tmp_path: Path) -> Machine:
@@ -71,7 +86,7 @@ def m(tmp_path: Path) -> Machine:
 
 
 def test_a_mac_serves_two_projects_and_a_rerun_changes_nothing(m: Machine) -> None:
-    one, two = m.repo("one"), m.repo("two", 'hosts_file = "~/.two/hosts.toml"\n')
+    one, two = m.repo("one"), m.repo("two", "hosts_file = '~/.two/hosts.toml'\n")
     settings = (one / "config/merge_policy.toml").read_text(), (one / ".harness.toml").read_text()
     out = m.setup(one, "--model-url", URL + "/")
     assert "WARN" not in out and "~/.one/secrets/paseo-h1 <<<" in out
@@ -80,6 +95,7 @@ def test_a_mac_serves_two_projects_and_a_rerun_changes_nothing(m: Machine) -> No
     assert m.models.read_text() == LOCAL.replace("http://127.0.0.1:8000", URL)  # and not the other service
     config = m.home / ".paseo/config.json"
     assert config.stat().st_mode & 0o777 == 0o600 and not (m.home / "cron").exists()
+    assert m.password_works(out) and not (m.home / ".paseo/harness-new-password").exists()
 
     before = config.read_text()
     m.setup(one)
@@ -94,6 +110,11 @@ def test_a_mac_serves_two_projects_and_a_rerun_changes_nothing(m: Machine) -> No
     (one / "harness/agents/reap.sh").write_text('echo "$REAP_LOCAL_ONLY $PATH"')
     got = subprocess.run(job["ProgramArguments"], env=m.env, capture_output=True, text=True).stdout
     assert got.startswith("1 ") and got.index("/coreutils/libexec/gnubin") < got.index(":/usr/bin:")
+
+    moved = one.rename(m.tmp / "moved")
+    m.setup(moved)
+    assert m.started()[3:] == ["harness.reap.one"]
+    assert str(moved) in (m.home / "Library/LaunchAgents/harness.reap.one.plist").read_text()
 
 
 def test_only_agents_get_the_gnu_tools(m: Machine) -> None:
@@ -111,8 +132,8 @@ def test_it_says_why_the_loop_could_not_use_the_host(m: Machine) -> None:
     (m.home / ".paseo").mkdir()
     (m.home / ".paseo/config.json").write_text('{"daemon": {"listen": "127.0.0.1:6767"}}')
     (m.home / ".paseo/paseo.pid").write_text(f'{{"pid": {os.getpid()}}}')
-    out = m.setup(m.repo("one"))
-    for why in ("expects a model endpoint", "daemon.listen", "no password", "a Paseo daemon runs"):
+    out = m.setup(m.repo("one"), "--listen", "10.0.0.5:6767")
+    for why in ("expects a model endpoint", "daemon.listen", "no password", "a Paseo daemon runs", "--listen 10.0.0.5"):
         assert why in out
     assert m.started() == ["harness.reap.one"]
 
@@ -122,9 +143,20 @@ def test_linux_uses_cron_and_keeps_other_lines(m: Machine) -> None:
     (m.bin / "tailscale").write_text("#!/bin/sh\nexit 1\n")
     repo = m.repo("one")
     assert "pass --listen" in m.setup(repo, rc=1, OS="Linux")
-    for _ in range(2):
-        out = m.setup(repo, "--listen", "10.0.0.5:6767", OS="Linux")
+    cron_fake = (m.bin / "crontab").read_text()
+    (m.bin / "crontab").write_text("#!/bin/sh\nexit 1\n")
+    m.setup(repo, "--listen", "10.0.0.5:6767", rc=1, OS="Linux")
+    (m.bin / "crontab").write_text(cron_fake)
+    out = m.setup(repo, OS="Linux")
+    assert m.password_works(out)  # the run that made it failed before printing it
     assert "10.0.0.5:6767" in out and "paseo daemon start" in out
+    assert "WARN" not in m.setup(repo, "--listen", "10.0.0.5:6767", "--model-url", URL, OS="Linux")
     cron = (m.home / "cron").read_text()
     assert cron.startswith("0 1 * * * mine\n") and cron.count("reap.sh") == 1
     assert not (m.home / "formulae").exists() and not (m.home / "Library").exists()
+
+    (repo / "harness/agents/reap.sh").write_text("type -P paseo node")
+    job = cron.splitlines()[1].removeprefix("*/10 * * * * ")
+    subprocess.run(["sh", "-c", job], env={"HOME": str(m.home), "PATH": "/usr/bin:/bin"}, check=True)
+    found = (m.home / ".one/logs/reap.log").read_text().splitlines()
+    assert found[0] == f"{m.bin}/paseo" and len(found) == 2

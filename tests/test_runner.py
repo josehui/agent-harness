@@ -210,3 +210,18 @@ def test_set_key_adds_a_missing_section(tmp_path: Path) -> None:
     assert setup.set_key(f, "agents", "runner", "paseo") and not setup.set_key(f, "agents", "runner", "paseo")
     assert setup.set_key(f, "project", "name", "y")
     assert f.read_text().startswith('[project]\nname = "y"  # keep\n') and '[agents]\nrunner = "paseo"' in f.read_text()
+
+
+def test_a_mac_with_an_old_node_gets_homebrews(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, body in (("node", "echo v20.1.0"), ("npm", ""), ("brew", 'echo "$*" >>$HOME/brewed; echo /opt/node')):
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(setup.sys, "platform", "darwin")
+    monkeypatch.setattr(setup.shutil, "which", lambda t: None if t in ("paseo", "codex") else f"/bin/{t}")
+    cmds = setup.plan("codex", True)
+    assert not any("linux" in c for c in cmds) and cmds[1:] == [setup.AGENTS["codex"], setup.PASEO]
+    setup.subprocess.run(["bash", "-c", cmds[0]], check=True)
+    assert (tmp_path / "brewed").read_text().startswith("install node\n")
+    assert (tmp_path / ".local/bin/node").readlink() == Path("/opt/node/bin/node")
