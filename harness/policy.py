@@ -57,6 +57,7 @@ NEVER_RELAX = ("money-path", "irreversible", "harness-guards")
 RELAXABLE_LABELS = ("plan",)  # tier:T0 / needs-human / do-not-merge never relax
 MAX_RELAX_HOURS = 72
 APPROVED_LABEL = "director-approved"
+MANUAL_RULES = ("money-path", "irreversible")  # like T0: the label approves, a person still merges
 STOP_LABELS = ("do-not-merge", "needs-human")  # no approval overrides these
 TEST_PATHS = ["tests/**", "test/**", "**/tests/**", "**/__tests__/**", "*.test.*", "*.spec.*", "*_test.*"]
 
@@ -76,6 +77,7 @@ class Result:
     size: int = 0
     skip_review: bool = False
     relaxed: list[str] = field(default_factory=list)  # director reasons lowered to agent by the relax switch
+    by_hand: list[str] = field(default_factory=list)  # why the loop never merges it, whatever the Director's label says
 
     def bump(self, lane: str, reason: str) -> None:
         if LANES.index(lane) > LANES.index(self.lane):
@@ -365,6 +367,8 @@ def classify(
     if branch and tier is None and (floor := g.get("no_task_lane")):
         res.bump(floor, f"branch '{branch}' belongs to no known task")
 
+    res.by_hand = sorted(res.rules_hit & set(MANUAL_RULES)) + [x for x in labels if x in ("tier:T0", *STOP_LABELS)]
+    res.by_hand += ["T0"] * (tier == "T0")
     if res.lane == "director":
         res.relaxed = []  # another reason still needs the Director: nothing was relaxed
     elif res.relaxed:
@@ -458,6 +462,7 @@ def cmd_classify(a: argparse.Namespace) -> int:
                     "size": res.size,
                     "rules": sorted(res.rules_hit),
                     "relaxed": res.relaxed,
+                    "by_hand": res.by_hand,
                     "reasons": res.reasons,
                     "automerge_allowed": automerge and lane in ("auto", "agent"),
                     "needs_reviewer": lane in ("agent", "director"),

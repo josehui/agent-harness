@@ -216,6 +216,23 @@ def test_relaxation_cannot_unlock_other_guards() -> None:
     assert lane([("config/merge_policy.toml", 1, 0)]) == "director"
 
 
+@pytest.mark.parametrize(
+    ("path", "labels", "branch", "why"),
+    [
+        ("config/merge_policy.toml", [], "", []),
+        ("src/demo/billing/limits.py", [], "", ["money-path"]),
+        ("docs/x.md", ["tier:T0"], "", ["tier:T0"]),
+        ("docs/x.md", ["needs-human"], "", ["needs-human"]),
+        ("docs/x.md", [], "t/M4-07-refunds", ["T0"]),
+    ],
+)
+def test_what_the_label_never_merges(tmp_path: Path, path: str, labels: list[str], branch: str, why: list[str]) -> None:
+    g = tmp_path / "graph.json"
+    g.write_text(json.dumps({"tasks": [{"id": "M4-07", "tier": "T0"}]}))
+    res = mp.classify([mp.FileStat(path, 1, 0)], labels, branch, POLICY, graph_path=g)
+    assert res.lane == "director" and res.by_hand == why
+
+
 # --- runtime "relax Director lane" switch (~/.demo/state/director-relax.json, dashboard) ---------------
 def _relax(tmp_path: Path, hours: float, scope: list[str]) -> dict:
     from datetime import UTC, datetime, timedelta
