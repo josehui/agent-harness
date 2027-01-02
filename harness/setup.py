@@ -50,6 +50,10 @@ NODE = (
     'tar xzf "$f" -C ~/.local/node --strip-components=1 && '
     "ln -sf ~/.local/node/bin/node ~/.local/node/bin/npm ~/.local/node/bin/npx ~/.local/bin/"
 )
+NODE_MAC = (  # linked there too: an older node may come before Homebrew's in PATH, or keep brew from linking its own
+    "{ brew install node || brew list --formula node >/dev/null; } && mkdir -p ~/.local/bin && "
+    'b="$(brew --prefix node)/bin" && ln -sf "$b/node" "$b/npm" "$b/npx" ~/.local/bin/'
+)
 BIN_DIRS = (
     "~/.local/bin",
     "~/.opencode/bin",
@@ -105,7 +109,7 @@ def plan(agent: str, use_paseo: bool) -> list[str]:
         todo.append(PASEO)
     missing = [t for t in (*TOOLS, "crontab") if not shutil.which(t)]
     if any(c.startswith("npm ") for c in todo) and not node_ok():
-        todo.insert(0, NODE)
+        todo.insert(0, NODE_MAC if sys.platform == "darwin" else NODE)
     if any("curl " in c for c in todo) and not shutil.which("curl"):
         missing.append("curl")
     if missing:
@@ -158,6 +162,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument(
         "--runner", choices=["local", "paseo"], help="local needs nothing extra; paseo adds its app and other machines"
     )
+    p.add_argument("--tools-only", action="store_true", help="install, change no settings (an extra agent host)")
     p.add_argument("--yes", action="store_true", help="do not ask")
     a = p.parse_args(argv)
     try:
@@ -174,7 +179,7 @@ def run(a: argparse.Namespace) -> int:
     # in front: what was just installed there wins over an older one from the distribution
     os.environ["PATH"] = "".join(f"{Path(d).expanduser()}:" for d in BIN_DIRS) + os.environ["PATH"]
     use_paseo = (a.runner or runner.kind(cfg)) == "paseo"
-    agent = choose_agent(a.agent)
+    agent = "" if a.tools_only else choose_agent(a.agent)
     cmds = plan(agent, use_paseo)
     if cmds:
         print("To install:")
@@ -196,6 +201,8 @@ def run(a: argparse.Namespace) -> int:
             )
     else:
         print("ok      every tool is installed")
+    if a.tools_only:
+        return 0
 
     changed = []
     policy, toml = graph.ROOT / cfg.policy.file, graph.ROOT / ".harness.toml"
