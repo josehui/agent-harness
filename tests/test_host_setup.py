@@ -97,13 +97,14 @@ def test_a_mac_serves_two_projects_and_a_rerun_changes_nothing(m: Machine) -> No
 
 
 def test_only_agents_get_the_gnu_tools(m: Machine) -> None:
-    (m.home / ".profile").write_text("")
+    for name in (".profile", ".bash_login"):
+        (m.home / name).write_text("")
     m.setup(m.repo("one"))
-    assert not (m.home / ".bash_profile").exists()  # bash would stop reading .profile
+    assert not (m.home / ".bash_profile").exists()  # it would hide the one bash reads now
     for agent in (True, False):
         env = m.env | ({"HARNESS_AGENT_HOST": "1"} if agent else {})
         out = subprocess.run(["bash", "-lc", "echo $PATH"], env=env, capture_output=True, text=True).stdout
-        assert ("gnubin" in out) is agent
+        assert (f"{m.home}/brew/opt/coreutils/libexec/gnubin" in out) is agent  # PATH may hold the real ones
 
 
 def test_it_says_why_the_loop_could_not_use_the_host(m: Machine) -> None:

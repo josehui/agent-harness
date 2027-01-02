@@ -45,7 +45,8 @@ export TMPDIR=/tmp   # the default is so long that unix sockets in test folders 
 export PATH="\$HOME/.local/bin:\$HOME/.opencode/bin:\$HOME/.bun/bin:$gnu$b/opt/python@3.13/libexec/bin:$b/bin:$(dirname "$(command -v npm)"):/usr/local/bin:\$PATH"
 EOF
   # Every login shell puts the system folders first again (/etc/zprofile, /etc/profile): undo that, for agents only.
-  rc="$HOME/.bash_profile"; [[ -f "$rc" || ! -f "$HOME/.profile" ]] || rc="$HOME/.profile"  # the first hides the second
+  rc="$HOME/.bash_profile"  # bash reads only the first of these that exists: never add one that hides another
+  for f in .profile .bash_login .bash_profile; do [[ ! -f "$HOME/$f" ]] || rc="$HOME/$f"; done
   for f in "$HOME/.zprofile" "$rc"; do
     grep -qs '# harness-host$' "$f" || printf '%s\n' '' \
       'if [ -n "${HARNESS_AGENT_HOST:-}" ]; then . "$HOME/.config/harness-host.env"; fi # harness-host' >>"$f"
@@ -92,7 +93,7 @@ fi
 # A config that was here (the Paseo app's, another project's) is kept, but the loop has to reach it, with a password.
 listen=$(jq -r '.daemon.listen // ""' "$CFG")
 case "$listen" in
-  ""|127.*|localhost*|\[::1\]*|/*) echo "WARN $CFG: daemon.listen is '$listen'; the loop's machine cannot reach that";;
+  ""|0.0.0.0*|127.*|localhost*|\[::1\]*|/*) echo "WARN $CFG: daemon.listen is '$listen'; the loop's machine needs <address>:<port> there";;
 esac
 jq -e '.daemon.auth.password // "" | length > 0' "$CFG" >/dev/null || echo "WARN $CFG: no password; run paseo daemon set-password"
 
