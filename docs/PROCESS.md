@@ -29,7 +29,7 @@ open PR one step further:
 | a ready task and a free slot | starts a builder in its own worktree |
 | a contract or a PR without a verdict | starts a reviewer in another |
 | `CHANGES`, red CI, a merge conflict | gives it to a builder or fixer; after the round limit, to you |
-| an approved PR in a lane it may merge | merges it and marks the task done (once `automerge_enabled` is on) |
+| an approved PR in a lane it may merge | merges it and marks the task done (once `automerge_enabled` is on). In lane `director` that takes your label `director-approved` on the current version; T0 tasks and the rules `money-path` and `irreversible` you always merge yourself |
 | a `director` PR, a `needs-human` task | leaves it for you: `harness status` or the dashboard |
 | red main | stops merging and starts one fixer |
 | a builder that died | saves its commits and starts another |

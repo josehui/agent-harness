@@ -54,6 +54,7 @@ case "$1 $2" in
   "api user") echo owner ;;
   *) if [[ "$1" == api && "$2" == *annotations ]]; then f annotations | jqf "$@"
      elif [[ "$1" == api && "$2" == *jobs ]]; then echo false
+     elif [[ "$1" == api && "$2" == */events ]]; then f label_events || echo "[]"
      elif [[ "$1" == api && "$2" == */pulls ]]; then f head_pr
      elif [[ "$1" == api && "$2" == */actions/jobs/* ]]; then f job_infra
      fi ;;
@@ -1026,6 +1027,57 @@ def test_red_pr_guards_outside_the_director_lane_is_not_a_missing_label(repo: tu
     (work / "scripts" / "merge_policy.py").write_text(f"print({json.dumps(stub)!r})\n")
     _, out, _ = run(work, env, "automerge.sh")
     assert "→ wait (CI red)" in out and not gh_read(env, "actions"), out
+
+
+# --- director lane: the Director's label on this version, APPROVE and green CI merge it ---------------
+
+
+def labelled_pr(work: Path, env: dict[str, str], by: str = "owner", at: str = "2026-01-14T12:30:00Z", **view) -> None:
+    """Pushed at 12:00, labelled at `at`. `scan` checked the same commit earlier, on a branch push before this PR had it."""
+    runs = [("scan", "11:00"), ("ci", "12:00"), ("pr-guards", "12:00"), ("pr-guards", "12:31")]
+    started = [{"name": n, "startedAt": f"2026-01-14T{t}:00Z"} for n, t in runs]
+    label = {"name": "director-approved"}
+    view = {"comments": [APPROVED], "labels": [label], "statusCheckRollup": started, **view}
+    director_pr(work, env, view.pop("comments"), **view)
+    event = {"event": "labeled", "label": label, "actor": {"login": by}, "created_at": at}
+    gh(env, "label_events", [event, {"event": "closed", "created_at": "2026-01-14T13:00:00Z"}])
+
+
+def stub_lane(work: Path, **cls) -> None:
+    stub = json.dumps({"lane": "director", "reasons": [], **cls})
+    (work / "scripts" / "merge_policy.py").write_text(f"print({stub!r})\n")
+
+
+def test_approved_director_pr_merges_this_version_only(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    labelled_pr(work, env)
+    _, out, _ = run(work, env, "automerge.sh")
+    head = json.loads(gh_read(env, "pr_view.json"))["headRefOid"]
+    assert f"pr merge 9 --squash --delete-branch --match-head-commit {head}" in gh_read(env, "actions"), out
+
+
+@pytest.mark.parametrize(
+    "case", ["no label", "label before the push", "label by someone else", "no check", "T0", "no APPROVE", "loop off"]
+)
+def test_director_pr_still_waits(repo: tuple[Path, dict[str, str]], case: str) -> None:
+    work, env = repo
+    kw: dict = {
+        "no label": {"labels": []},
+        "label before the push": {"at": "2026-01-14T11:59:00Z"},
+        "label by someone else": {"by": "stranger"},
+        "no check": {"statusCheckRollup": []},
+        "no APPROVE": {"comments": []},
+    }.get(case, {})
+    labelled_pr(work, env, **kw)
+    if case == "T0":
+        stub_lane(work, by_hand=["T0"])
+    if case == "loop off":
+        policy = work / "config" / "merge_policy.toml"
+        policy.write_text(policy.read_text().replace("automerge_enabled = true", "automerge_enabled = false"))
+    _, out, _ = run(work, env, "automerge.sh")
+    assert "pr merge" not in gh_read(env, "actions"), out
+    asked = label_edits(env) == ["pr edit 9 --add-label needs-director"]
+    assert asked == (case != "no APPROVE"), out  # it stays in "Needs you"
 
 
 # --- red main: only the PR that repairs it merges ---------------------------------------------------

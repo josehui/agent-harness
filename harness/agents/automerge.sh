@@ -12,7 +12,8 @@
 #   lane=auto  -> merge
 #   lane=agent -> merge only if the latest reviewer comment starts with APPROVE (and was
 #                 posted after the last commit), or the Director added the fast-lane label
-#   lane=director -> never; the Director merges by hand
+#   lane=director -> merge only with APPROVE and the Director's label director-approved, added after this version was
+#                 pushed; never T0, money-path, irreversible, do-not-merge or needs-human: the Director merges by hand
 #   only pr-guards red, because director-approved is missing -> reviewed and relayed as if green, never merged
 #   draft -> never merged, rebased or reviewed; a reviewer's CHANGES on it still goes to fix_feedback.sh
 #   Director relax switch (~/.<project>/state/director-relax.json, dashboard): scoped director rules count as
@@ -78,6 +79,16 @@ same_own_patch() {  # same_own_patch <reviewed sha> <head>: true only when both 
 only_merged_main() {  # only_merged_main <reviewed sha> <head>: nothing since but merges of main, conflicts resolved or not
   git merge-base --is-ancestor "$1" "$2" 2>/dev/null || return 1  # also when a commit is not readable
   local own; own=$(git rev-list --no-merges "$1..$2" ^origin/main) && [[ -z "$own" ]]
+}
+director_approved() {  # director_approved <PR> <head> <info>: the Director's label was added on this version of the PR
+  # Against the first pr-guards run of the head: not the commit date (a commit can be made before the label and pushed
+  # after it), nor any check (one that runs on every branch push can be older than this PR's push).
+  jq -e '[.labels[].name] | index("director-approved") != null' <<<"$3" >/dev/null || return 1
+  local at first
+  at=$(gh api "repos/{owner}/{repo}/issues/$1/events" --paginate 2>/dev/null | jq -rs --arg me "$me" '[.[][]
+       | select(.event == "labeled" and .label.name == "director-approved" and .actor.login == $me) | .created_at] | max // ""') || return 1
+  first=$(jq -r '[.statusCheckRollup[] | select(.name == "pr-guards") | .startedAt // empty | select(startswith("0001") | not)] | min // ""' <<<"$3")
+  [[ -n "$at" && -n "$first" && "$at" > "$first" ]]
 }
 add_followup() {  # add_followup <PR> <task id> <line>: a todo T3 task on main naming the PR (APPROVE-WITH-FOLLOWUP)
   PYTHONPATH="$REPO_ROOT" python3 - "$1" "$2" "$3" "$CHECK_CMD" <<'PY'
@@ -228,7 +239,11 @@ for PR in $PRS; do
         else decision="review"; note="needs reviewer"; fi ;;
       director)
         # Director still gets an independent review first, so they merge with evidence.
-        if [[ "$verdict" == APPROVE* ]]; then note="reviewer APPROVE — Director merges by hand"
+        if [[ "$verdict" == APPROVE* ]]; then
+          by_hand=$(jq -r '.by_hand // [] | join(", ")' <<<"$cls")
+          if [[ -n "$by_hand" || "$ENABLED" != "True" ]]; then note="reviewer APPROVE — Director merges by hand${by_hand:+: $by_hand}"
+          elif [[ "$ci" == green ]] && director_approved "$PR" "$head" "$info"; then decision="merge"; note="reviewer APPROVE, director-approved"
+          else note="reviewer APPROVE — Director merges by hand, or adds director-approved to this version"; fi
         elif [[ "$verdict" == CHANGES* ]]; then decision="fix"; note="reviewer requested changes"
         else decision="review"; note="needs reviewer (then Director merges)"; fi ;;
     esac
@@ -267,7 +282,7 @@ for PR in $PRS; do
       gh pr edit "$PR" --add-label merged-relaxed >/dev/null 2>&1 || log "WARN could not label PR #$PR merged-relaxed"
     fi
     # -R: do not touch local branches; one that is checked out in an agent's worktree makes gh fail after the merge
-    if gh pr merge "$PR" --squash --delete-branch ${REPO_SLUG:+-R "$REPO_SLUG"} >/dev/null 2>&1; then
+    if gh pr merge "$PR" --squash --delete-branch ${head:+--match-head-commit "$head"} ${REPO_SLUG:+-R "$REPO_SLUG"} >/dev/null 2>&1; then
       merged=$((merged + 1)); log "merged PR #$PR"
       if [[ -n "$relaxed" ]]; then
         log "merged PR #$PR while Director lane relaxed ($relaxed): review when back"
