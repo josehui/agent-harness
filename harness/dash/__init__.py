@@ -176,6 +176,7 @@ def _prs(raw: list[dict], pol: dict, graph_path: Path, approved: Path) -> list[d
                 "mergeable": p.get("mergeable"),
                 "draft": p.get("isDraft", False),
                 "labels": labels,
+                "files": [f.path for f in files],
                 "relaxed": res.relaxed,
             }
         )
@@ -206,18 +207,21 @@ def task_ask(notes: str) -> tuple[str, str]:
     return "Do", f"{steps.strip()} ({before.strip()})" if before.strip() else steps.strip()
 
 
-def throughput(g: dict, prs: list[dict], tiers: list[str] | None) -> dict[str, int]:
-    """What limits throughput now: would more agents help? Same overlap rule as `graph.py next`."""
+def _ready(g: dict) -> list[dict]:
     try:
-        ready = graph.ready(g, set(tiers) if tiers else None)
+        return graph.ready(g)
     except KeyError:  # graph failed to load / dangling dep: the graph source error says why
-        ready = []
-    active = [t for t in g.get("tasks", []) if t.get("status") in {"claimed", "in_review"}]
-    blocked = sum(any(graph.overlaps(t, o) for o in active) for t in ready)
+        return []
+
+
+def throughput(g: dict, prs: list[dict], tiers: list[str] | None) -> dict[str, int | str]:
+    """What limits throughput now: would more agents help? Same overlap rule as dispatch.sh."""
+    ready = [t for t in _ready(g) if not tiers or t["tier"] in tiers]
+    _, held = graph.pick(g, ready, 0, {p["number"]: p["files"] for p in prs})
     approved = [p for p in prs if p["ci"] == "green" and p["review"].startswith("APPROVE")]
     return {
-        "ready": len(ready) - blocked,
-        "overlap_blocked": blocked,
+        "ready": len(ready) - len(held),
+        "held": graph.held_line(held),
         "ci_pending": sum(p["ci"] == "pending" for p in prs),
         "on_review": sum(
             p["ci"] == "green" and p["lane"] != "auto" and not p["review"].startswith("APPROVE") for p in prs
@@ -471,6 +475,17 @@ def collect(
         if "needs-human" in p["labels"]
         and p["task"] not in listed
         and not (p["review"].startswith("CHANGES") and p["round"] >= max_rounds)
+    ]
+    auto = pol.get("agents", {}).get("auto_dispatch_tiers", ["T2", "T3"])  # the default in _common.sh
+    needs += [
+        {
+            "kind": "start",
+            "task": t["id"],
+            "do": "Start",
+            "why": f"{t['tier']}: all its deps are done, and the loop never starts this tier by itself",
+        }
+        for t in _ready(g)
+        if pol and t["tier"] not in auto and not graph.newest_note(t.get("notes") or "").startswith("parked:")
     ]
     pn = state["perf_nightly"] or {}
     if pn.get("status") == "red" and pn.get("streak", 0) >= 2:

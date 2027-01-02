@@ -754,9 +754,13 @@ def test_throughput_counts() -> None:
         {"ci": "green", "lane": "director", "review": "APPROVE ok"},
         {"ci": "green", "lane": "auto", "review": "none"},
     ]
+    prs = [p | {"number": n, "files": ["z.py"]} for n, p in enumerate(prs, 1)]
     assert dash.throughput(g, prs, ["T2"]) == {
-        "ready": 2, "overlap_blocked": 1, "ci_pending": 1, "on_review": 1, "on_director": 1
+        "ready": 2, "held": "1 task held by overlap: 1 by X-3",
+        "ci_pending": 1, "on_review": 1, "on_director": 1
     }  # fmt: skip
+    g["tasks"][2] |= {"status": "in_review", "pr": 1}  # its PR leaves the b/ it planned alone
+    assert dash.throughput(g, prs, ["T2"])["held"] == "" and dash.throughput(g, prs, ["T2"])["ready"] == 3
     assert dash.throughput(g, prs, ["T0"])["ready"] == 0
 
 

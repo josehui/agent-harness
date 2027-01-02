@@ -2,7 +2,7 @@
 
 Usage:
   harness graph check [--base REF]          validate DAG; with --base, fail if protected fields changed
-  harness graph next [--tiers T2,T3] [--parallel N] [--json]
+  harness graph next [--tiers T2,T3] [--parallel N] [--json]   ready tasks no task in work holds back
   harness graph claim ID --agent NAME [--no-push]
   harness graph status ID STATE [--pr N] [--reason TEXT]
   harness graph done ID [--pr N]            mark done directly on main (post-merge)
@@ -24,12 +24,14 @@ Output: one summary line; failures as `ERROR <where>: <why>` (greppable).
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -48,6 +50,7 @@ except HarnessConfigError as _err:
 GRAPH_REL_PATH = _cfg.project.graph_file
 TASK_ID_REGEX = _cfg.project.task_id_regex
 MAIN = _cfg.project.main_branch
+LOOP = _cfg.loop
 
 GRAPH = ROOT / GRAPH_REL_PATH
 STATES = {"todo", "claimed", "in_review", "done", "blocked", "needs-human"}
@@ -293,12 +296,69 @@ def ready(g: dict, tiers: set[str] | None = None) -> list[dict]:
     return out
 
 
-def overlaps(a: dict, b: dict) -> bool:
-    for x in a.get("touches", []):
-        for y in b.get("touches", []):
-            if x.startswith(y) or y.startswith(x):
-                return True
-    return False
+def overlaps(a: dict, b: dict) -> list[str]:
+    """The paths both tasks touch (of a directory and a file in it: the file), except `loop.shared_files`."""
+    both = {
+        max(x, y, key=len)
+        for x in a.get("touches", [])
+        for y in b.get("touches", [])
+        if x.startswith(y) or y.startswith(x)
+    }
+    return sorted(p for p in both if not any(fnmatch.fnmatchcase(p, s) for s in LOOP.shared_files))
+
+
+Held = dict[str, dict[str, list[str]]]  # {task: {the task that holds it: the paths both touch}}
+
+
+def pick(g: dict, cands: list[dict], slots: int, pr_files: dict[int, list[str]]) -> tuple[list[dict], Held]:
+    """(up to `slots` of the ready tasks `cands` to start, the ones held back by overlap).
+
+    A task being built holds what it plans to touch. One in review holds only what its open PR changes:
+    `pr_files` = {number: paths} of the open PRs. Not in there: the plan counts."""
+    active = []
+    for t in g.get("tasks", []):
+        if t.get("status") == "in_review" and len(files := pr_files.get(t.get("pr"), [])) in range(1, 100):
+            active.append(t | {"touches": files})  # gh lists at most 100 files of a PR: then the plan counts
+        elif t.get("status") in ("claimed", "in_review"):
+            active.append(t)
+    picked: list[dict] = []
+    held: Held = {}
+    for t in cands:
+        if by := {o["id"]: paths for o in active + picked if (paths := overlaps(t, o))}:
+            held[t["id"]] = by
+        elif len(picked) < slots:
+            picked.append(t)
+    return picked, held
+
+
+def held_line(held: Held) -> str:
+    """`9 tasks held by overlap: 8 by M1-02, 2 by M1-04` (two tasks can hold the same one), or ""."""
+    if not held:
+        return ""
+    n = Counter(o for by in held.values() for o in by)
+    who = ", ".join(f"{k} by {o}" for o, k in n.most_common())
+    return f"{len(held)} task{'s' if len(held) > 1 else ''} held by overlap: {who}"
+
+
+def loop_plan(picked: list[dict], held: Held, slots: int, since: dict[str, float], now: float) -> dict:
+    """What dispatch.sh does in this pass. `late`: held for `loop.overlap_wait_minutes` with a slot free, least
+    overlap first; it starts one of them. `since` = when each held task was first seen held, kept between passes."""
+    since = {i: since.get(i, now) for i in held}
+    wait = LOOP.overlap_wait_minutes * 60
+    late = [i for i in held if wait and len(picked) < slots and now - since[i] >= wait]
+    # ponytail: a directory counts as one path; weigh by size if that picks badly
+    late.sort(key=lambda i: sum(len(paths) for paths in held[i].values()))
+
+    def why(i: str) -> str:
+        what = "; ".join(f"{o} ({', '.join(paths)})" for o, paths in held[i].items())
+        return f"held {int(now - since[i]) // 60} min, overlaps {what}"
+
+    return {
+        "start": [t["id"] for t in picked],
+        "late": [{"id": i, "why": why(i)} for i in late],
+        "held": held_line(held),
+        "since": since,
+    }
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -322,21 +382,22 @@ def cmd_next(args: argparse.Namespace) -> int:
     g = load_all(gp)
     tiers = set(args.tiers.split(",")) if args.tiers else None
     cands = ready(g, tiers)
-    active = [t for t in g["tasks"] if t["status"] in {"claimed", "in_review"}]
-    picked: list[dict] = []
-    for t in cands:
-        if any(overlaps(t, o) for o in active + picked):
-            continue
-        picked.append(t)
-        if len(picked) >= args.parallel:
-            break
+    prs = json.loads(sys.stdin.read().strip() or "[]") if args.loop else []
+    picked, held = pick(g, cands, args.parallel, {p["number"]: [f["path"] for f in p["files"]] for p in prs})
+    if args.loop:
+        try:
+            since = json.loads(Path(args.loop).read_text())
+        except (OSError, ValueError):  # first pass, or cut off while writing: the wait starts now
+            since = {}
+        print(json.dumps(loop_plan(picked, held, args.parallel, since, time.time())))
+        return 0
     if args.json:
         print(json.dumps([t["id"] for t in picked]))
     else:
         for t in picked:
             print(f"{t['id']}  [{t['tier']}]  {t['title']}")
         if not picked:
-            print("no ready task")
+            print(held_line(held) or "no ready task")
     return 0 if picked else 3
 
 
@@ -775,6 +836,11 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     s.add_argument("--tiers")
     s.add_argument("--parallel", type=int, default=1)
     s.add_argument("--json", action="store_true")
+    s.add_argument(
+        "--loop",
+        metavar="FILE",
+        help="for dispatch.sh: print the whole plan as JSON; open PRs (gh: number,files) on stdin, FILE = its last `since`",
+    )
     s.add_argument("--graph", default=argparse.SUPPRESS)
     s.set_defaults(f=cmd_next)
     s = sub.add_parser("claim")

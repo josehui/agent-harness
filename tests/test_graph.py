@@ -240,3 +240,23 @@ def test_shims_line_count() -> None:
         # The acceptance criteria specifies <= 10 lines
         total_lines = len(p.read_text().splitlines())
         assert total_lines <= 10, f"{script_name} has {total_lines} lines (> 10)"
+
+
+def test_pick_who_holds_what(monkeypatch: pytest.MonkeyPatch) -> None:
+    def t(tid: str, status: str, *touches: str, pr: int | None = None) -> dict:
+        return {"id": tid, "status": status, "touches": list(touches), "pr": pr}
+
+    def held(active: dict, files: list[str], *touches: str) -> dict:
+        new = t("B", "todo", *touches)
+        return graph.pick({"tasks": [active, new]}, [new], 1, {7: files})[1].get("B", {})
+
+    review = t("A", "in_review", "src/a.py", "src/b.py", pr=7)
+    assert held(review, ["src/b.py"], "src/a.py") == {}  # planned, but the PR does not change it
+    assert held(review, ["src/new/c.py"], "src/new/") == {"A": ["src/new/c.py"]}  # changed, but not planned
+    assert held(review | {"pr": 8}, ["src/b.py"], "src/a.py") == {"A": ["src/a.py"]}  # its PR is not open
+    assert held(review, [f"x/{i}" for i in range(100)], "src/a.py") == {"A": ["src/a.py"]}  # gh's list is cut at 100
+    assert held(review | {"status": "claimed"}, ["src/b.py"], "src/a.py") == {"A": ["src/a.py"]}  # still being built
+    monkeypatch.setattr(graph.LOOP, "shared_files", ["src/api/app.py"])
+    claimed = t("A", "claimed", "src/api/")
+    assert held(claimed, [], "src/api/app.py") == {}  # all they share is the shared file
+    assert held(claimed, [], "src/api/", "src/api/app.py") == {"A": ["src/api/"]}

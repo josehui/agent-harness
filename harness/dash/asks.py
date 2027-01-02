@@ -97,6 +97,8 @@ def item(n: dict, s: dict) -> tuple[str, str, str] | None:
         opts = (
             ("approve (DIRECTOR APPROVED)", "request changes (say what)")
             if kind == "contract"
+            else ("start it", "leave it", "say what to do")
+            if kind == "start"
             else ("back to todo", "leave it", "say what to do")
         )
     elif kind == "request":

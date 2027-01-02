@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -59,6 +60,7 @@ def repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         "#!/usr/bin/env bash\n"
         'echo "GH $*" >> "$FAKE_LOG"\n'
         '[[ "$1 $2" == "run list" ]] && { echo "${FAKE_CI:-success}"; exit 0; }\n'
+        '[[ "$*" == "pr list"*number,files* ]] && { echo "${FAKE_PR_FILES:-}"; exit 0; }\n'
         'if [[ "$1 $2" == "pr view" ]]; then\n'
         '  head=$(git -C "$WORK" rev-parse "origin/$BRANCH")\n'
         '  printf \'{"headRefName":"%s","headRefOid":"%s","mergeable":"CONFLICTING",'
@@ -324,6 +326,101 @@ def test_dispatch_task_force_starts_despite_overlap_and_pause(repo: tuple[Path, 
     code, out, log = _dispatch(work, env, "--task", "X-03")
     assert code == 0 and "builder started: X-03" in out, out
     assert "--new-branch t/X-03-" in log and "task=X-03" in log
+
+
+# One task in review planned to touch small files that every feature adds a line to. Nine others are ready.
+REGISTRIES = ["src/api/app.py", "src/core/registry.py", "src/services/backup.py", "docs/GUIDE.md", "tests/test_api.py"]
+HELD_BY_ONE = [
+    {"id": "X-01", "tier": "T0", "deps": [], "status": "in_review", "pr": 41, "touches": ["src/store.py", *REGISTRIES]},
+    {"id": "X-02", "deps": [], "status": "claimed", "touches": ["src/feed/"]},
+    *(
+        {"id": f"X-1{i}", "deps": [], "status": "todo", "touches": [f"src/f{i}.py", REGISTRIES[i % 5]]}
+        for i in range(8)
+    ),
+    {"id": "X-18", "deps": [], "status": "todo", "touches": ["src/feed/a.py"]},
+]
+
+
+def _pr_files(*paths: str) -> str:
+    return json.dumps([{"number": 41, "files": [{"path": p} for p in paths]}])
+
+
+def _loop_config(work: Path, text: str) -> None:
+    p = work / ".harness.toml"
+    commit(work, ".harness.toml", p.read_text().replace("[loop]\n", f"[loop]\n{text}\n"), "config")
+    git(work, "push", "-q", "origin", "main")
+
+
+def _started(log: str) -> list[str]:
+    return re.findall(r"PASEO run .*--label task=(\S+)", log)
+
+
+def test_dispatch_says_what_overlap_holds(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    _graph(work, HELD_BY_ONE)
+    _, out, log = _dispatch(work, env)  # no PR listing (gh down): all that X-01 planned counts
+    assert "9 tasks held by overlap: 8 by X-01, 1 by X-02" in out and "no ready tasks" not in out, out
+    assert _started(log) == []
+    _graph(work, HELD_BY_ONE[:2])
+    assert "no ready tasks for T1,T2,T3" in _dispatch(work, env)[1]
+
+
+def test_dispatch_task_in_review_holds_only_what_its_pr_changes(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    _graph(work, HELD_BY_ONE)
+    env["FAKE_PR_FILES"] = _pr_files("src/store.py", "src/api/app.py")
+    _, out, log = _dispatch(work, env)
+    # app.py: X-10, X-15. The others share a registry with each other, so one per registry starts.
+    assert _started(log) == ["X-11", "X-12", "X-13", "X-14"], out
+    assert "2 by X-01" in out, out
+
+
+def test_dispatch_shared_files_hold_nothing(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    _graph(work, HELD_BY_ONE)
+    _loop_config(work, f"shared_files = {json.dumps([*REGISTRIES[:3], 'docs/**', REGISTRIES[4]])}")
+    _, out, log = _dispatch(work, env)
+    assert _started(log) == ["X-10", "X-11", "X-12", "X-13", "X-14"], out  # every slot there is
+    assert "1 task held by overlap: 1 by X-02" in out, out
+
+
+def test_dispatch_starts_the_least_overlapping_task_after_the_wait(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    two = {"id": "X-09", "deps": [], "status": "todo", "touches": REGISTRIES[:2]}  # first in line, overlaps more
+    _graph(work, [*HELD_BY_ONE[:2], two, *HELD_BY_ONE[2:5]])
+    state = Path(env["HOME"], ".demo", "state", "overlap-held.json")
+
+    def age(minutes: int) -> None:
+        state.write_text(json.dumps({k: v - minutes * 60 for k, v in json.loads(state.read_text()).items()}))
+
+    assert _started(_dispatch(work, env)[2]) == []  # the wait starts
+    age(29)
+    assert _started(_dispatch(work, env)[2]) == []
+    age(2)
+    before = state.read_text()
+    _, out, log = _dispatch(work, env, "--dry-run")
+    assert out.count("agent run") == 1 and _started(log) == [] and state.read_text() == before, out
+    _, out, log = _dispatch(work, env)
+    assert _started(log) == ["X-10"], out  # one a pass
+    assert re.search(r"builder started: X-10 .* held 31 min, overlaps X-01 \(src/api/app.py\)", out), out
+    # X-10 has not claimed yet: it is not started twice, and does not keep the next one from starting
+    _, out, log = _dispatch(work, env)
+    assert _started(log) == ["X-11"] and "duplicate start prevented: X-10" in out, out
+    _loop_config(work, "overlap_wait_minutes = 0")
+    assert _started(_dispatch(work, env)[2]) == []  # 0 = never
+
+
+def test_dispatch_late_start_needs_a_slot_no_other_task_takes(repo: tuple[Path, dict[str, str]]) -> None:
+    work, env = repo
+    free = {"id": "X-20", "deps": [], "status": "todo", "touches": ["src/free.py"]}
+    _graph(work, [*HELD_BY_ONE[:3], free])
+    state = Path(env["HOME"], ".demo", "state", "overlap-held.json")
+    state.parent.mkdir(parents=True)
+    state.write_text('{"X-10": 0}')
+    assert _started(_dispatch(work, env, "--max", "1")[2]) == ["X-20"]
+    state.write_text('{"X-10": ')  # cut off while writing
+    _, out, log = _dispatch(work, env, "--max", "2")
+    assert "1 task held by overlap" in out and "X-10" not in _started(log), out
 
 
 @pytest.mark.parametrize(
@@ -598,7 +695,7 @@ def _fake_gh_runs(env: dict[str, str], conclusion: str, steps: int) -> None:
         f"  echo '{json.dumps(jobs)}' | "
         "jq -c '[.jobs[] | select(.conclusion == \"failure\")] | length > 0 and all(.steps | length == 0)'\n"
         "  exit 0\nfi\n"
-        'if [[ "$1 $2" == "pr list" ]]; then echo 0; exit 0; fi\n'
+        'if [[ "$1 $2" == "pr list" ]]; then [[ "$*" == *files* ]] || echo 0; exit 0; fi\n'
         "true\n"
     )
 
@@ -637,7 +734,7 @@ def _fake_gh_run_seq(
         'if [[ "$1" == api ]]; then\n'
         f'  if [[ "$*" == *all*steps* ]]; then echo {str(infra).lower()}; exit 0; fi  # infra probe\n'
         f'  case "$2" in\n{jobs}  esac\n  exit 0\nfi\n'
-        'if [[ "$1 $2" == "pr list" ]]; then echo 0; exit 0; fi\n'
+        'if [[ "$1 $2" == "pr list" ]]; then [[ "$*" == *files* ]] || echo 0; exit 0; fi\n'
         "true\n"
     )
 

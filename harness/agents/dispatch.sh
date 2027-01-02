@@ -6,7 +6,7 @@
 # Main red: one fix-main agent, and builders still start; touch ~/.<project>/state/pause-on-red = fixer only.
 source "$(dirname "$0")/_common.sh"
 
-TIERS="$AUTO_TIERS"; MAX="$BUILDER_CAP"; DRY=0; ONE=""
+TIERS="$AUTO_TIERS"; MAX="$BUILDER_CAP"; DRY=0; ONE=""; declare -A LATE=(); LATE_STARTED=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --tiers) TIERS="$2"; shift 2;;
@@ -82,12 +82,21 @@ ACTIVE=$(running_with_label builder)
 SLOTS=$(( MAX - ACTIVE ))
 (( SLOTS > 0 )) || { log "budget full ($ACTIVE builders running)"; exit 0; }
 
-ARGS=(next --parallel "$SLOTS" --json); [[ -n "$TIERS" ]] && ARGS+=(--tiers "$TIERS")
-mapfile -t IDS < <(python3 scripts/graph.py "${ARGS[@]}" | jq -r '.[]' 2>/dev/null || true)
-(( ${#IDS[@]} > 0 )) || { log "no ready tasks${TIERS:+ for $TIERS}"; exit 0; }
+# A task in review holds others only on the files its open PR changes (no listing: on all it planned to touch).
+HELD_FILE="$SWITCH_DIR/overlap-held.json"  # {task: epoch since when overlap holds it}
+ARGS=(next --parallel "$SLOTS" --loop "$HELD_FILE"); [[ -n "$TIERS" ]] && ARGS+=(--tiers "$TIERS")
+PLAN=$({ gh pr list --state open --limit 100 --json number,files 2>/dev/null || true; } | python3 scripts/graph.py "${ARGS[@]}") \
+  || { log "ERROR dispatch: graph next failed: ${PLAN##*$'\n'}"; exit 0; }
+(( DRY )) || { mkdir -p "$SWITCH_DIR"; jq -c .since <<<"$PLAN" >"$HELD_FILE"; }
+HELD=$(jq -r .held <<<"$PLAN"); [[ -z "$HELD" ]] || log "$HELD"
+mapfile -t IDS < <(jq -r '.start[], .late[].id' <<<"$PLAN")
+while IFS=$'\t' read -r i why; do LATE[$i]="$why"; done < <(jq -r '.late[] | [.id, .why] | @tsv' <<<"$PLAN")
+(( ${#IDS[@]} > 0 )) || { [[ -n "$HELD" ]] || log "no ready tasks${TIERS:+ for $TIERS}"; exit 0; }
 fi
 
 for ID in "${IDS[@]}"; do
+  late="${LATE[$ID]:-}"
+  [[ -z "$late" || -z "$LATE_STARTED" ]] || break  # one a pass; the next in line only when this one could not start
   why=$(builder_may_start "$ID") || { log "$why"; continue; }
   N=$(date +%s | tail -c 5)
   AGENT="b-${ID}-${N}"
@@ -99,6 +108,6 @@ for ID in "${IDS[@]}"; do
        --label role=builder --label "task=$ID" --env "AGENT_ID=$AGENT" "$PROMPT")
   on=$(pick_host builder "$ID") || { log "no host for $ID ($on)"; continue; }
   LAUNCHED_HOSTS+=" $on"
-  if (( DRY )); then echo "[$WT${on:+ @$on}] agent run ${CMD[*]:0:12} ..."
-  elif paseo_launch "$WT" --on "$on" "${CMD[@]}" >/dev/null; then builder_started "$ID" "$AGENT"; log "builder started: $ID ($AGENT) — $WT${on:+ on $on}$RED_NOTE"; fi
+  if (( DRY )); then echo "[$WT${on:+ @$on}] agent run ${CMD[*]:0:12} ...${late:+ ($late)}"; LATE_STARTED="$late"
+  elif paseo_launch "$WT" --on "$on" "${CMD[@]}" >/dev/null; then builder_started "$ID" "$AGENT"; log "builder started: $ID ($AGENT) — $WT${on:+ on $on}$RED_NOTE${late:+ — $late}"; LATE_STARTED="$late"; fi
 done
