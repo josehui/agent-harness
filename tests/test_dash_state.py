@@ -15,6 +15,7 @@ import pytest
 from demo_repo import policy_without_hosts
 
 from harness import dash, policy
+from harness.dash import asks
 
 
 @pytest.fixture(autouse=True)
@@ -307,6 +308,25 @@ def test_needs_panel_folds_parked_and_relaxed() -> None:
     assert "<b>Merge</b> #7 — CI &lt;green&gt;" in out
     assert "<summary>Parked (1)</summary>" in out and "until M1-02" in out
     assert out.count("2 PRs merged while relaxed") == 1 and "#5 a" in out and "clear all" in out
+
+
+def test_ready_task_of_a_tier_the_loop_never_starts_needs_you(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def t(tid: str, tier: str, **kw: object) -> dict:
+        return GRAPH["tasks"][0] | {"id": tid, "tier": tier, "status": "todo", "pr": None} | kw
+
+    waits = [
+        t("M0-02", "T0"),
+        t("M0-03", "T1"),  # the loop starts it
+        t("M0-04", "T0", deps=["M0-02"]),
+        t("M0-05", "T0", notes="old | blocked: parked: until spring"),
+        t("M0-06", "T0", status="claimed"),
+    ]
+    monkeypatch.setitem(GRAPH, "tasks", [*GRAPH["tasks"], *waits])
+    s = collect(tmp_path)
+    (n,) = [n for n in s["needs_you"] if n["kind"] == "start"]
+    assert (n["do"], n["task"]) == ("Start", "M0-02") and n["why"].startswith("T0: ")
+    key, _, line = asks.item(n, s)
+    assert key == "start:M0-02" and "1) start it" in line and line.startswith('Start task M0-02 "a"')
 
 
 def test_needs_human_pr_needs_you_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

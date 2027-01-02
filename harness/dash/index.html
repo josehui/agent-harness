@@ -189,7 +189,7 @@ function hostsHtml(S) {
      <td><button data-capstop="${esc(h.name)}" title="set its builder and reviewer caps to 0; running agents finish">stop new work on this host</button></td></tr>`).join("") +
     `</table>${paused ? `<p>builders 0 on every host: same as pause-dispatch (no new builders or fixers).</p>` : ""}
     <p class="mut">lowering a cap stops nothing: running agents finish, new ones wait until under the cap.</p>
-    <p>limits now: ${tp.ready ?? "?"} tasks ready · ${tp.overlap_blocked ?? "?"} blocked by file overlap ·
+    <p>limits now: ${tp.ready ?? "?"} tasks ready · ${esc(tp.held || "0 held by overlap")} ·
       PRs waiting on CI ${tp.ci_pending ?? "?"}, on review ${tp.on_review ?? "?"}, on the Director ${tp.on_director ?? "?"}</p>`;
 }
 // hostsHtml:end

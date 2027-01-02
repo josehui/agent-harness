@@ -19,6 +19,8 @@ except `init`, `upgrade` and `install-skill`, so your version and CI's never dis
 | `policy.file` | `config/merge_policy.toml` | |
 | `loop.relay_retry_minutes` | `60` | a relayed CHANGES with no new commit and no running agent is relayed once more after this long; after as long again the PR becomes `needs-human` |
 | `loop.stall_minutes` | `120` | main not green, or a green and approved PR unmerged, for this long: one entry per cause in "Needs you", sent once |
+| `loop.shared_files` | `[]` | paths or globs (`docs/**`) many tasks add a line to; they never hold a task back, see [The loop](#the-loop) |
+| `loop.overlap_wait_minutes` | `30` | a task held back only by overlap starts anyway after this long with a builder slot free; `0` = never |
 | `agents.runner` | `auto` | who runs the agents: `local` (built in), `paseo`, or `auto`: Paseo when `project.paseo_root` is set |
 | `agents.commands` | | table of agent CLIs for the built-in runner, see below |
 | `agents.timeout_minutes` | `240` | the built-in runner stops an agent after this; `0` = never |
@@ -67,7 +69,14 @@ checkout is never touched; settings count once they are on main. Slots, tiers, m
 The loop acts only on PRs and PR comments by the GitHub account it runs as. A verdict or `CHANGES:` by anyone else,
 collaborators included, is ignored, so on a public repo a stranger cannot approve a PR or instruct an agent.
 
-The loop starts T1 to T3 tasks by itself. A T0 task waits for you: `scripts/agents/dispatch.sh --task <ID>`.
+The loop starts tasks of the tiers in `auto_dispatch_tiers` (T1 to T3) by itself. A task of another tier is listed in "Needs
+you" once its deps are done, and waits for you: `scripts/agents/dispatch.sh --task <ID>`.
+
+**Overlap.** Two tasks that touch the same files do not run at once. A task being built holds everything in its `touches`;
+one in review holds only the files its open PR changes. `loop.shared_files` hold nothing: a conflict there is small, and the
+conflict fixer solves it. What is held, and by whom, is in the log and on the dashboard (`9 tasks held by overlap: 8 by
+M1-02`). When a slot stays free, the held task with the fewest shared paths starts after `loop.overlap_wait_minutes`, one per
+pass, and the log names what it overlaps with.
 
 Pause without a commit: `touch ~/.<name>/state/pause-dispatch` or `pause-automerge`; remove the file to resume.
 

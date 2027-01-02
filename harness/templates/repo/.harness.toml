@@ -13,3 +13,8 @@ dir = "agents/prompts"
 
 [policy]
 file = "config/merge_policy.toml"
+
+[loop]
+# Files many tasks add a line to (registries, docs). They never make one task wait for another.
+shared_files = []             # paths or globs, e.g. ["src/app/routes.py", "docs/**"]
+overlap_wait_minutes = 30     # a task held back only by overlap starts anyway after this long; 0 = never

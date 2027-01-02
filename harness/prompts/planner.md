@@ -18,7 +18,7 @@ it; leave files, algorithms and structure to the builder, because a wrong detail
    - `notes` says why. A builder who knows the reason makes better small decisions.
    - `tier` by what a mistake costs: T0 cannot be undone (money, data loss, security, deploys); T1 wrong results that
      nobody notices; T2 ordinary code; T3 docs. If unsure, one stricter.
-   - `touches`: the narrowest paths. Tasks that overlap cannot run in parallel.
+   - `touches`: the narrowest paths. Tasks that overlap wait for each other, except on `loop.shared_files` in `.harness.toml`.
    - The last task runs the whole milestone end to end, like a user.
 4. `scripts/harness graph add --from tasks.json` validates and writes them. Open a PR labelled `plan` with the cuts,
    the task table and the critical path. The Director approves and merges it. Without GitHub, commit it on a branch

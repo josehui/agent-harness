@@ -93,6 +93,8 @@ class LoopConfig:
     interval_minutes: int = 5
     relay_retry_minutes: int = 60  # a relayed CHANGES nobody works on is relayed once more (fix_feedback.sh)
     stall_minutes: int = 120  # red main, or a green approved PR nobody merges: one "Needs you" entry after this long
+    shared_files: list[str] = field(default_factory=list)  # paths or globs that never hold a task back by overlap
+    overlap_wait_minutes: int = 30  # held only by overlap this long with a slot free: start it anyway; 0 = never
 
 
 @dataclass

@@ -17,6 +17,7 @@ Live read-only view of the agent loop: graph, PRs, agents, merge-loop log. Stdli
   `<project>: Director inbox` Paseo agent; turn it off with `[agents] inbox = false` in `.harness.toml`.
 - **Needs you** (count in the page title; each entry starts with what to do): director-lane PRs approved + green (merge them,
   or the reason `do-not-merge`), or lacking only `director-approved`; tasks `blocked`, `needs-human` once their deps are done,
+  ready tasks of a tier the loop never starts by itself (`start`),
   PRs at the CHANGES round limit or labelled `needs-human`; `stall`: main not green, or a green and approved PR
   unmerged, for `loop.stall_minutes` with nothing else asking you; collector errors (`ERROR <source>: ...`) show here too.
   Folded below it and not counted: **PRs merged while relaxed** (**clear all** removes the label from those listed) and
